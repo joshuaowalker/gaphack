@@ -153,7 +153,11 @@ Examples:
         logging.error("Error: --target-percentile can only be used with --gap-method global. "
                      "Local gap uses hardcoded multi-percentile calculation [90, 95, 100].")
         sys.exit(1)
-    
+
+    if args.min_split < 0 or args.max_lump <= 0 or args.min_split >= args.max_lump:
+        logging.error("Error: --min-split must be >= 0 and strictly less than --max-lump (which must be > 0)")
+        sys.exit(1)
+
     try:
         # Validate input files
         input_paths = [Path(f) for f in args.input]
@@ -198,7 +202,10 @@ Examples:
 
         # Load sequences or distance matrix
         if args.distance_matrix:
-            # Load pre-computed distance matrix
+            dm_path = Path(args.distance_matrix)
+            if not dm_path.exists():
+                logging.error(f"Distance matrix file not found: {args.distance_matrix}")
+                sys.exit(1)
             logging.info(f"Loading distance matrix from {args.distance_matrix}")
             import numpy as np
             distance_matrix = np.loadtxt(args.distance_matrix, delimiter=',')

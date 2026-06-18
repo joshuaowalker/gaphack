@@ -657,13 +657,19 @@ def build_refinement_scope(
         config: Contains max_full_gaphack_size
 
     Returns:
-        Tuple of (scope_cluster_ids, scope_sequences, scope_headers)
+        Tuple of (scope_cluster_ids, core_cluster_ids, scope_sequences, scope_headers)
+        where core_cluster_ids excludes context-only clusters.
     """
     max_scope_size = config.max_full_gaphack_size
 
     # Step 1: Start with seed cluster(s)
     scope_cluster_ids = list(seed_clusters)
     current_size = sum(len(all_clusters[cid]) for cid in scope_cluster_ids if cid in all_clusters)
+
+    if current_size > max_scope_size:
+        logger.warning(f"Seed cluster(s) {seed_clusters} have {current_size} sequences, "
+                       f"exceeding max_full_gaphack_size ({max_scope_size}). "
+                       f"Proceeding without adding neighbors.")
 
     # Step 2: Collect all neighbors within max_lump from all seeds (core scope - merge candidates)
     core_neighbors = []
@@ -694,8 +700,9 @@ def build_refinement_scope(
             logger.debug(f"Scope size limit reached while adding core neighbors at distance {distance:.4f}")
             break
 
+    core_cluster_ids = list(scope_cluster_ids)
+
     # Step 4: Add context clusters between max_lump and close_threshold (for gap calculation)
-    # Search all neighbors within close_threshold, filter to those beyond max_lump
     context_candidates = []
     for seed_id in seed_clusters:
         # Get all neighbors within close_threshold
@@ -746,7 +753,7 @@ def build_refinement_scope(
                 f"context_added={context_added}, "
                 f"size={current_size}")
 
-    return scope_cluster_ids, scope_sequences, scope_headers
+    return scope_cluster_ids, core_cluster_ids, scope_sequences, scope_headers
 
 
 def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_headers: List[str],
@@ -919,13 +926,19 @@ def execute_refinement_operations(
             logger.debug(f"Scope stable (AMI=1.0): {len(seq_set)} sequences, {len(cluster_pattern)} clusters")
             continue
 
-        # Apply refinement: remove inputs, add outputs
+        # Apply refinement: remove core inputs, add outputs (excluding context headers)
+        context_headers = op.get('context_headers', set())
         for input_id in input_cluster_ids:
             if input_id in next_clusters:
                 del next_clusters[input_id]
 
         for output_id, output_headers in output_clusters.items():
-            next_clusters[output_id] = output_headers
+            if context_headers:
+                filtered = [h for h in output_headers if h not in context_headers]
+                if filtered:
+                    next_clusters[output_id] = filtered
+            else:
+                next_clusters[output_id] = output_headers
 
         changes_made = True
 
@@ -1117,7 +1130,7 @@ def iterative_refinement(
                 continue  # Already processed as part of another seed's scope
 
             # Build refinement scope (seed + neighbors + context) using COMPLETE neighborhood
-            scope_cluster_ids, scope_sequences, scope_headers = build_refinement_scope(
+            scope_cluster_ids, core_cluster_ids, scope_sequences, scope_headers = build_refinement_scope(
                 seed_clusters=[seed_id],
                 all_clusters=current_clusters,
                 proximity_graph=proximity_graph,
@@ -1251,12 +1264,20 @@ def iterative_refinement(
             logger.info(f"Refinement Iter {global_iteration} ({seeds_processed} of {total_clusters}): "
                        f"{num_input} -> {num_output} clusters.  {gap_info_str}.  AMI {ami:.3f}")
 
+            # Collect context headers (sequences that should not move from their original clusters)
+            context_cluster_ids = set(scope_cluster_ids) - set(core_cluster_ids)
+            context_headers = set()
+            for cid in context_cluster_ids:
+                if cid in current_clusters:
+                    context_headers.update(current_clusters[cid])
+
             # Store operation for batch execution
             # Note: scope_signature is the POST-refinement signature (deterministic output)
             refinement_operations.append({
                 'seed_id': seed_id,
-                'input_cluster_ids': set(scope_cluster_ids),
+                'input_cluster_ids': set(core_cluster_ids),
                 'output_clusters': refined_clusters,
+                'context_headers': context_headers,
                 'scope_signature': post_refinement_signature,
                 'ami': ami
             })

@@ -12,7 +12,7 @@ from typing import List, Dict, Tuple, Optional, Set, Union
 import numpy as np
 from tqdm import tqdm
 
-from .core import DistanceCache, GapCalculator
+from .core import GapCalculator
 from .distance_providers import DistanceProvider
 
 
@@ -158,32 +158,21 @@ class TargetModeClustering:
                 closest_seq, closest_distance = self._find_closest_to_target(
                     target_cluster, remaining, provider
                 )
-                sequence = sequences[closest_seq]
-                self.logger.debug(f"Target sequence: {sequence[:20]}..{len(sequence)-40}..{sequence[-20:]}")
+                if sequences is not None:
+                    sequence = sequences[closest_seq]
+                    self.logger.debug(f"Target sequence: {sequence[:20]}..{len(sequence)-40}..{sequence[-20:]}")
 
                 # Stop if closest sequence exceeds max_lump threshold (beyond clustering range)
                 if closest_distance > self.max_lump:
                     self.logger.debug(f"Stopping: closest distance {closest_distance:.4f} exceeds max_lump {self.max_lump}")
                     break
 
-                # Determine merge decision based on distance thresholds
-                should_merge = False
-                merge_reason = ""
-
                 if closest_distance <= self.min_split:
-                    # Phase 1: Mandatory merging - always merge sequences within min_split
-                    should_merge = True
                     merge_reason = f"mandatory (distance {closest_distance:.4f} <= min_split {self.min_split})"
                 else:
-                    # Phase 2: Gap-optimized merging - explore all merges up to max_lump, then choose best
-                    should_merge = True
                     merge_reason = f"gap-optimized exploration (distance {closest_distance:.4f} between min_split {self.min_split} and max_lump {self.max_lump})"
 
                 self.logger.debug(f"Merge decision for distance {closest_distance:.4f}: {merge_reason}")
-
-                if not should_merge:
-                    self.logger.debug(f"Stopping gap-optimized merging - no beneficial merges remaining")
-                    break
 
                 # Add sequence to target cluster
                 target_cluster.add(closest_seq)
@@ -385,12 +374,6 @@ class TargetModeClustering:
             for p in percentiles:
                 gap_metrics = gap_calculator._calculate_single_percentile_gap(sorted_intra, sorted_inter, p)
                 result[f'p{p}'] = gap_metrics
-
-        # Ensure target percentile is included if different from standard ones
-        if self.target_percentile not in [100, 95, 90]:
-            result[f'p{self.target_percentile}'] = result[f'p{self.target_percentile}']
-        else:
-            result[f'p{self.target_percentile}'] = result[f'p{self.target_percentile}']
 
         return result
 
