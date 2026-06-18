@@ -158,12 +158,14 @@ class BlastNeighborhoodFinder(NeighborhoodFinder):
             result = subprocess.run(cmd, check=True, capture_output=True, text=True)
             logger.info("BLAST database created successfully")
             logger.debug(f"makeblastdb output: {result.stdout}")
-        except subprocess.CalledProcessError as e:
+        except (subprocess.CalledProcessError, FileNotFoundError) as e:
+            if self.temp_fasta_path.exists():
+                self.temp_fasta_path.unlink()
+            if isinstance(e, FileNotFoundError):
+                raise RuntimeError("makeblastdb command not found. Please ensure NCBI BLAST+ is installed.")
             logger.error(f"Failed to create BLAST database: {e}")
             logger.error(f"makeblastdb stderr: {e.stderr}")
             raise
-        except FileNotFoundError:
-            raise RuntimeError("makeblastdb command not found. Please ensure NCBI BLAST+ is installed.")
     
     def find_neighborhood(self, target_headers: List[str], max_hits: int = 1000, e_value_threshold: float = 1e-5,
                           min_identity: Optional[float] = None) -> List[str]:

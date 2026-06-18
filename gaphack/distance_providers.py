@@ -49,6 +49,9 @@ class MSACachedDistanceProvider(DistanceProvider):
         from .utils import run_spoa_msa, replace_terminal_gaps, trim_alignment_by_coverage
         import numpy as np
 
+        if not sequences:
+            raise MSAAlignmentError("Cannot create MSA distance provider with empty sequence list")
+
         self.sequences = sequences
         self.headers = headers if headers is not None else [f"seq_{i}" for i in range(len(sequences))]
         self.n = len(sequences)

@@ -194,7 +194,16 @@ Examples:
     
     # Setup logging
     setup_logging(args.verbose)
-    
+
+    if args.bins <= 0:
+        logging.error("--bins must be a positive integer")
+        sys.exit(1)
+
+    for p in args.gap_percentiles:
+        if p < 1 or p > 100:
+            logging.error(f"--gap-percentiles values must be between 1 and 100 (got {p})")
+            sys.exit(1)
+
     # Validate input files
     fasta_paths = validate_fasta_files(args.fasta_files)
     logging.info(f"Analyzing {len(fasta_paths)} FASTA files")
@@ -232,7 +241,11 @@ Examples:
         logging.info("Performing global analysis...")
         
         # Calculate global intra-cluster distances
-        all_intra_distances = np.concatenate([r['distances'] for r in cluster_results if len(r['distances']) > 0])
+        intra_arrays = [r['distances'] for r in cluster_results if len(r['distances']) > 0]
+        if not intra_arrays:
+            logging.error("No pairwise distances could be calculated. Do all clusters have at least 2 sequences?")
+            sys.exit(1)
+        all_intra_distances = np.concatenate(intra_arrays)
         
         # Calculate global inter-cluster distances
         valid_cluster_sequences = [r['sequences'] for r in cluster_results if 'sequences' in r and len(r['sequences']) > 0]

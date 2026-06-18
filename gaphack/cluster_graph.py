@@ -200,11 +200,13 @@ def _process_knn_query_worker(query_header: str, query_hits: List) -> Tuple[List
 
     except Exception as e:
         logger.warning(f"Failed to process K-NN query {query_header}: {e}")
-        # Return empty neighbors for this query
-        query_idx = int(query_header.split("_")[1])
-        query_sequence = unique_sequences[query_idx]
-        query_clusters = sequence_to_clusters[query_sequence]
-        return (query_clusters, [])
+        try:
+            query_idx = int(query_header.split("_")[1])
+            query_sequence = unique_sequences[query_idx]
+            query_clusters = sequence_to_clusters[query_sequence]
+            return (query_clusters, [])
+        except Exception:
+            return (set(), [])
 
 
 class ClusterGraph:
@@ -252,6 +254,7 @@ class ClusterGraph:
         self.close_threshold = close_threshold
 
         # Initialize data structures
+        self.header_to_index: Dict[str, int] = {h: i for i, h in enumerate(headers)}
         self.medoid_cache: Dict[str, int] = {}
         # Cache: frozenset(headers) -> medoid_idx (shared with other graphs when passed in)
         self.medoid_computation_cache: Dict[frozenset, int] = (
@@ -277,7 +280,7 @@ class ClusterGraph:
         order: a medoid is then a function of the cluster's membership alone, which is what
         medoid_computation_cache is keyed by.
         """
-        indices = sorted(self.headers.index(h) for h in cluster_headers)
+        indices = sorted(self.header_to_index[h] for h in cluster_headers)
         return [self.headers[i] for i in indices], indices
 
     def _compute_all_medoids(self) -> None:
@@ -291,7 +294,7 @@ class ClusterGraph:
         for cluster_id, cluster_headers in cluster_items:
             # Handle single-sequence clusters immediately
             if len(cluster_headers) == 1:
-                medoid_idx = self.headers.index(cluster_headers[0])
+                medoid_idx = self.header_to_index[cluster_headers[0]]
                 self.medoid_cache[cluster_id] = medoid_idx
                 continue
 
@@ -364,7 +367,7 @@ class ClusterGraph:
             raise ValueError("Cannot find medoid of empty cluster")
 
         if len(cluster_headers) == 1:
-            return self.headers.index(cluster_headers[0])
+            return self.header_to_index[cluster_headers[0]]
 
         # Check cache first
         cache_key = frozenset(cluster_headers)

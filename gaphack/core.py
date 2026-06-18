@@ -130,12 +130,11 @@ class PersistentWorker:
                         best_merge_i, best_merge_j = i, j
                         best_merge_distance = merge_distance
                         
-                except Exception:
-                    # If gap calculation fails, skip this merge
-                    pass
-            
+                except Exception as e:
+                    logging.debug(f"Gap calculation failed for merge ({i},{j}): {e}")
+
             processed_count += 1
-            
+
             # Advance to next pair sequentially
             j += 1
             if j >= n_clusters:
@@ -422,14 +421,11 @@ class GapCalculator:
             'p90': self._calculate_single_percentile_gap(sorted_intra_distances, sorted_inter_distances, 90)
         }
         
-        # Add specific target percentile if not standard
         if self.target_percentile not in [100, 95, 90]:
             result[f'p{self.target_percentile}'] = self._calculate_single_percentile_gap(
                 sorted_intra_distances, sorted_inter_distances, self.target_percentile
             )
-        else:
-            result[f'p{self.target_percentile}'] = result[f'p{self.target_percentile}']
-        
+
         return result
     
     def _calculate_percentile_gap(self, sorted_intra: List[float], sorted_inter: List[float]) -> float:
@@ -1139,12 +1135,11 @@ class GapOptimizedClustering:
                             best_merge_i, best_merge_j = i, j
                             best_merge_distance = merge_distance
                             
-                    except Exception:
-                        # If gap calculation fails, skip this merge
-                        pass
-                
+                    except Exception as e:
+                        self.logger.debug(f"Gap calculation failed for merge ({i},{j}): {e}")
+
                 processed_count += 1
-                
+
                 # Update progress bar frequently in single-process mode
                 if pbar and processed_count % update_interval == 0:
                     pbar.update(update_interval)

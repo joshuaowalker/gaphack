@@ -586,10 +586,8 @@ def main():
                        help='K for K-NN cluster graph (default: 20)')
 
     # Output options
-    parser.add_argument('--renumber', action='store_true', default=True,
-                       help='Renumber clusters by size (default: True)')
     parser.add_argument('--preserve-ids', action='store_true',
-                       help='Preserve input cluster IDs (don\'t renumber)')
+                       help='Preserve input cluster IDs (don\'t renumber; default: renumber by size)')
     parser.add_argument('--no-timestamp', action='store_true',
                        help='Write directly to output-dir (no timestamped subdirectory)')
 
@@ -612,13 +610,16 @@ def main():
         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
     )
 
+    if args.min_split < 0 or args.max_lump <= 0 or args.min_split >= args.max_lump:
+        logger.error("--min-split must be >= 0 and strictly less than --max-lump (which must be > 0)")
+        sys.exit(1)
+
     # Track timing
     timing = {}
     total_start = time.time()
 
     try:
-        # Validate preserve-ids vs renumber
-        renumber = args.renumber and not args.preserve_ids
+        renumber = not args.preserve_ids
 
         # Stage 0: Load and validate
         logger.info(f"gaphack-refine v{__version__}")

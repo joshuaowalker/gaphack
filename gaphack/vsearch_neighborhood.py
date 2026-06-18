@@ -283,6 +283,9 @@ class VsearchNeighborhoodFinder(NeighborhoodFinder):
             if len(parts) != 5:
                 continue
 
+            if parts[1] == '*':
+                continue
+
             total_hits += 1
 
             query_id = parts[0]
