@@ -144,6 +144,22 @@ Output fields:
              'outside sequence, and report the gap between the two at P90, P95 and P100'
     )
 
+    parser.add_argument(
+        '--hp-normalize-min-length',
+        type=int,
+        default=1,
+        metavar='N',
+        help='Minimum homopolymer run length for normalization (default: 1 = normalize all)'
+    )
+    parser.add_argument(
+        '--organism',
+        type=str,
+        default=None,
+        metavar='CODE',
+        help='ITSx organism group code for pyitsx sequence orientation (e.g., "F" for Fungi). '
+             'If set, sequences are oriented to consistent strand before analysis.'
+    )
+
     # Verbosity
     parser.add_argument(
         '-v', '--verbose',
@@ -180,6 +196,18 @@ Output fields:
             sys.exit(1)
 
         logging.info(f"Loaded {len(sequences)} sequences")
+
+        if args.organism:
+            from .utils import orient_sequences
+            sequences, headers, orient_warnings = orient_sequences(
+                sequences, headers, organism=args.organism
+            )
+            for w in orient_warnings:
+                logging.warning(w)
+            if not sequences:
+                logging.error("No sequences remaining after orientation filtering")
+                sys.exit(1)
+
         logging.info(f"Query: {headers[0]}")
 
         # Import analysis module (deferred to speed up --help)
@@ -191,7 +219,8 @@ Output fields:
             max_lump=args.max_lump,
             target_percentile=args.target_percentile,
             show_progress=not args.quiet,
-            find_nearest_cluster=args.nearest_cluster
+            find_nearest_cluster=args.nearest_cluster,
+            hp_normalize_min_length=args.hp_normalize_min_length
         )
 
         result = analyzer.analyze(sequences, headers)

@@ -4,6 +4,7 @@ straightforward one: per-character column filtering followed by
 adjusted_identity.score_alignment().
 """
 
+import inspect
 from pathlib import Path
 
 import numpy as np
@@ -26,12 +27,16 @@ from gaphack.utils import (
 
 TEST_DATA = Path(__file__).parent / "test_data"
 
+# The homopolymer threshold gaphack scores with when none is passed
+DEFAULT_HP = inspect.signature(compute_msa_distance_detailed).parameters["hp_normalize_min_length"].default
+
 MYCOBLAST_PARAMS = adjusted_identity.AdjustmentParams(
     end_skip_distance=0,
     normalize_homopolymers=True,
     handle_iupac_overlap=True,
     normalize_indels=True,
     max_repeat_motif_length=1,
+    hp_normalize_min_length=DEFAULT_HP,
 )
 
 
@@ -71,14 +76,14 @@ def fresh_pair_score_cache(monkeypatch):
 @pytest.fixture
 def counted_scorer(monkeypatch):
     """Count how many times the underlying scorer actually runs."""
-    real = utils._get_mismatch_counter()
+    real = utils._get_mismatch_counter(DEFAULT_HP)
     calls = []
 
     def counting(seq1_clean, seq2_clean):
         calls.append((seq1_clean, seq2_clean))
         return real(seq1_clean, seq2_clean)
 
-    monkeypatch.setattr(utils, "_mismatch_counter", counting)
+    monkeypatch.setitem(utils._mismatch_counters, DEFAULT_HP, counting)
     return calls
 
 
@@ -236,6 +241,16 @@ class TestPairScoreCache:
         compute_msa_distance_detailed(self.SEQ2, self.SEQ1, 20, 20, 20)
         assert len(counted_scorer) == 2
 
+    def test_homopolymer_threshold_is_part_of_the_key(self):
+        # One homopolymer length difference (AAA vs AA): normalized away at threshold 1,
+        # an edit at threshold 6. The same aligned pair must not share a cached score.
+        seq1 = "ACGTCAGTAAACGTCAGTCA"
+        seq2 = "ACGTCAGTAA-CGTCAGTCA"
+        hp1 = compute_msa_distance_detailed(seq1, seq2, 20, 19, 20, hp_normalize_min_length=1)
+        hp6 = compute_msa_distance_detailed(seq1, seq2, 20, 19, 20, hp_normalize_min_length=6)
+        again1 = compute_msa_distance_detailed(seq1, seq2, 20, 19, 20, hp_normalize_min_length=1)
+        assert (hp1.mismatches, hp6.mismatches, again1.mismatches) == (0, 1, 0)
+
     def test_failed_scoring_is_retried_not_cached(self, monkeypatch):
         outcomes = [RuntimeError("boom"), 3]
 
@@ -245,7 +260,7 @@ class TestPairScoreCache:
                 raise outcome
             return outcome
 
-        monkeypatch.setattr(utils, "_mismatch_counter", flaky)
+        monkeypatch.setitem(utils._mismatch_counters, DEFAULT_HP, flaky)
         assert not compute_msa_distance_detailed(self.SEQ1, self.SEQ2, 20, 20, 20).is_valid
         retry = compute_msa_distance_detailed(self.SEQ1, self.SEQ2, 20, 20, 20)
         assert retry.is_valid and retry.mismatches == 3

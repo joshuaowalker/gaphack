@@ -354,7 +354,8 @@ class BlastAnalyzer:
                  max_lump: float = 0.02,
                  target_percentile: int = 100,
                  show_progress: bool = True,
-                 find_nearest_cluster: bool = False):
+                 find_nearest_cluster: bool = False,
+                 hp_normalize_min_length: int = 1):
         """
         Initialize the BLAST analyzer.
 
@@ -366,6 +367,8 @@ class BlastAnalyzer:
             show_progress: Whether to show progress bars
             find_nearest_cluster: Also grow the cluster nearest to the query cluster and
                 compare the two (see NearestClusterResult)
+            hp_normalize_min_length: Homopolymer length differences in runs shorter than this
+                count as edits (adjusted-identity's hp_normalize_min_length)
 
         Raises:
             ValueError: If min_split or max_lump are negative, if min_split >= max_lump,
@@ -385,6 +388,7 @@ class BlastAnalyzer:
         self.target_percentile = target_percentile
         self.show_progress = show_progress
         self.find_nearest_cluster = find_nearest_cluster
+        self.hp_normalize_min_length = hp_normalize_min_length
 
     def analyze(self,
                 sequences: List[str],
@@ -411,7 +415,8 @@ class BlastAnalyzer:
         # Create MSA-based distance provider
         try:
             logger.info(f"Creating MSA for {len(sequences)} sequences...")
-            distance_provider = MSACachedDistanceProvider(sequences, headers)
+            distance_provider = MSACachedDistanceProvider(sequences, headers,
+                                                             hp_normalize_min_length=self.hp_normalize_min_length)
         except MSAAlignmentError as e:
             logger.error(f"MSA alignment failed: {e}")
             return self._create_alignment_error_result(sequences, headers, str(e))
