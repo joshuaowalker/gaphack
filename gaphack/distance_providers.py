@@ -36,12 +36,15 @@ class MSACachedDistanceProvider(DistanceProvider):
     Raises MSAAlignmentError if SPOA fails.
     """
 
-    def __init__(self, sequences: List[str], headers: Optional[List[str]] = None):
+    def __init__(self, sequences: List[str], headers: Optional[List[str]] = None,
+                 hp_normalize_min_length: int = 1):
         """Initialize with sequences and create MSA.
 
         Args:
             sequences: List of DNA sequences
             headers: List of sequence headers (for debugging)
+            hp_normalize_min_length: Minimum homopolymer run length for normalization.
+                Runs shorter than this are counted as edits. Default 1 normalizes all.
 
         Raises:
             MSAAlignmentError: If SPOA fails to create alignment
@@ -55,6 +58,7 @@ class MSACachedDistanceProvider(DistanceProvider):
         self.sequences = sequences
         self.headers = headers if headers is not None else [f"seq_{i}" for i in range(len(sequences))]
         self.n = len(sequences)
+        self.hp_normalize_min_length = hp_normalize_min_length
         self._distance_cache: Dict[Tuple[int, int], MSADistanceResult] = {}
 
         # Compute median sequence length for distance normalization
@@ -104,13 +108,13 @@ class MSACachedDistanceProvider(DistanceProvider):
         if cache_key in self._distance_cache:
             return self._distance_cache[cache_key]
 
-        # Compute detailed distance from MSA
         result = compute_msa_distance_detailed(
             self.aligned_sequences[idx1],
             self.aligned_sequences[idx2],
             original_len1=len(self.sequences[idx1]),
             original_len2=len(self.sequences[idx2]),
-            normalization_length=self.normalization_length
+            normalization_length=self.normalization_length,
+            hp_normalize_min_length=self.hp_normalize_min_length
         )
 
         # Cache and return

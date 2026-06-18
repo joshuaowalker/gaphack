@@ -28,28 +28,33 @@ _knn_worker_sequence_to_clusters = None
 _knn_worker_sequence_lookup = None
 _knn_worker_k_neighbors = None
 _knn_worker_close_threshold = None
+_knn_worker_hp_normalize_min_length = 1
 
 
 def _init_knn_query_worker(unique_sequences: List[str],
                            sequence_to_clusters: Dict[str, List[str]],
                            sequence_lookup: Dict,
                            k_neighbors: int,
-                           close_threshold: Optional[float]) -> None:
+                           close_threshold: Optional[float],
+                           hp_normalize_min_length: int = 1) -> None:
     """Initialize worker with shared K-NN query data.
 
     Called once per worker process at startup to avoid repeated serialization.
     """
     global _knn_worker_unique_sequences, _knn_worker_sequence_to_clusters
     global _knn_worker_sequence_lookup, _knn_worker_k_neighbors, _knn_worker_close_threshold
+    global _knn_worker_hp_normalize_min_length
     _knn_worker_unique_sequences = unique_sequences
     _knn_worker_sequence_to_clusters = sequence_to_clusters
     _knn_worker_sequence_lookup = sequence_lookup
     _knn_worker_k_neighbors = k_neighbors
     _knn_worker_close_threshold = close_threshold
+    _knn_worker_hp_normalize_min_length = hp_normalize_min_length
 
 
 def _compute_medoid_worker(cluster_id: str, cluster_headers: List[str],
-                          cluster_sequences: List[str], cluster_indices: List[int]) -> Tuple[str, int]:
+                          cluster_sequences: List[str], cluster_indices: List[int],
+                          hp_normalize_min_length: int = 1) -> Tuple[str, int]:
     """Worker function to compute medoid for a single cluster.
 
     Args:
@@ -70,12 +75,12 @@ def _compute_medoid_worker(cluster_id: str, cluster_headers: List[str],
         return (cluster_id, cluster_indices[0])
 
     try:
-        msa_provider = MSACachedDistanceProvider(cluster_sequences, cluster_headers)
+        msa_provider = MSACachedDistanceProvider(cluster_sequences, cluster_headers,
+                                                       hp_normalize_min_length=hp_normalize_min_length)
 
         min_total_distance = float('inf')
         medoid_idx = cluster_indices[0]
 
-        # Use local indices for MSA provider
         for local_candidate_idx, global_candidate_idx in enumerate(cluster_indices):
             total_distance = 0.0
 
@@ -153,10 +158,10 @@ def _process_knn_query_worker(query_header: str, query_hits: List) -> Tuple[List
             neighborhood_headers.append(subject_original_header)
             neighborhood_unique_indices.append(subject_idx)
 
-        # Create MSA-based distance provider for this query's neighborhood
         msa_provider = MSACachedDistanceProvider(
             neighborhood_sequences,
-            neighborhood_headers
+            neighborhood_headers,
+            hp_normalize_min_length=_knn_worker_hp_normalize_min_length
         )
 
         # Calculate distances using MSA-based provider
@@ -221,7 +226,8 @@ class ClusterGraph:
                  blast_evalue: float = 1e-5, blast_identity: float = 90.0,
                  cache_dir: Optional[Path] = None, search_method: str = "blast",
                  show_progress: bool = False, close_threshold: Optional[float] = None,
-                 medoid_computation_cache: Optional[Dict[frozenset, int]] = None):
+                 medoid_computation_cache: Optional[Dict[frozenset, int]] = None,
+                 hp_normalize_min_length: int = 1):
         """Initialize K-NN proximity graph.
 
         Args:
@@ -252,6 +258,7 @@ class ClusterGraph:
         self.search_method = search_method
         self.show_progress = show_progress
         self.close_threshold = close_threshold
+        self.hp_normalize_min_length = hp_normalize_min_length
 
         # Initialize data structures
         self.header_to_index: Dict[str, int] = {h: i for i, h in enumerate(headers)}
@@ -327,7 +334,8 @@ class ClusterGraph:
                     cluster_sequences = [self.sequences[idx] for idx in cluster_indices]
 
                     future = executor.submit(_compute_medoid_worker, cluster_id, ordered_headers,
-                                           cluster_sequences, cluster_indices)
+                                           cluster_sequences, cluster_indices,
+                                           self.hp_normalize_min_length)
                     futures.append(future)
 
                 # Collect results with progress bar
@@ -382,12 +390,12 @@ class ClusterGraph:
         from .distance_providers import MSACachedDistanceProvider
 
         cluster_sequences = [self.sequences[idx] for idx in cluster_indices]
-        msa_provider = MSACachedDistanceProvider(cluster_sequences, cluster_headers)
+        msa_provider = MSACachedDistanceProvider(cluster_sequences, cluster_headers,
+                                                 hp_normalize_min_length=self.hp_normalize_min_length)
 
         min_total_distance = float('inf')
         medoid_idx = cluster_indices[0]
 
-        # Use local indices (0, 1, 2, ...) for MSA provider
         for local_candidate_idx, global_candidate_idx in enumerate(cluster_indices):
             total_distance = 0.0
 
@@ -510,7 +518,8 @@ class ClusterGraph:
                                    initializer=_init_knn_query_worker,
                                    initargs=(unique_sequences, sequence_to_clusters,
                                            self.neighborhood_finder.sequence_lookup,
-                                           self.k_neighbors, self.close_threshold)) as executor:
+                                           self.k_neighbors, self.close_threshold,
+                                           self.hp_normalize_min_length)) as executor:
                 # Submit K-NN query processing tasks with minimal data
                 futures = []
                 for query_header, query_hits in search_result_items:
@@ -590,12 +599,12 @@ class ClusterGraph:
 
                 msa_provider = MSACachedDistanceProvider(
                     neighborhood_sequences,
-                    neighborhood_headers
+                    neighborhood_headers,
+                    hp_normalize_min_length=self.hp_normalize_min_length
                 )
 
-                # Calculate distances using MSA-based provider
                 subject_distances = []
-                for local_subject_idx in range(1, len(neighborhood_sequences)):  # Start at 1 to skip query itself
+                for local_subject_idx in range(1, len(neighborhood_sequences)):
                     subject_unique_idx = neighborhood_unique_indices[local_subject_idx]
                     subject_sequence = unique_sequences[subject_unique_idx]
                     subject_clusters = sequence_to_clusters[subject_sequence]

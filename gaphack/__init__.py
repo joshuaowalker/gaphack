@@ -18,6 +18,7 @@ from .distance_providers import (
 from .utils import (
     calculate_distance_matrix,
     load_sequences_from_fasta,
+    orient_sequences,
     save_clusters_to_file,
     format_cluster_output,
     validate_sequences
@@ -41,6 +42,7 @@ __all__ = [
     "MSAAlignmentError",
     "calculate_distance_matrix",
     "load_sequences_from_fasta",
+    "orient_sequences",
     "save_clusters_to_file",
     "format_cluster_output",
     "validate_sequences",

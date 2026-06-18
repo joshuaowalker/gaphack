@@ -35,6 +35,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+orientation = [
+    "pyitsx",
+]
 dev = [
     "pytest>=7.0",
     "pytest-cov",

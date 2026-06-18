@@ -575,6 +575,18 @@ def main():
                             'Controls preference for fewer clusters via score = local_gap / (num_clusters^alpha). '
                             '0.0=no parsimony penalty (default), 1.0=mean gap per cluster (strong parsimony), 0.5=moderate (recommended)')
 
+    # Sequence preprocessing
+    parser.add_argument('--organism', type=str, default=None, metavar='CODE',
+                       help='ITSx organism group code for pyitsx sequence orientation '
+                            '(e.g., "F" for Fungi). If set, sequences are oriented to '
+                            'consistent strand and chimeric sequences are discarded.')
+
+    # Distance scoring options
+    parser.add_argument('--hp-normalize-min-length', type=int, default=1, metavar='N',
+                       help='Minimum homopolymer run length for normalization. '
+                            'HP runs shorter than N are counted as edits. '
+                            'Default 1 normalizes all. Use 6 to preserve short HP differences.')
+
     # Advanced refinement parameters
     parser.add_argument('--max-scope-size', type=int, default=300,
                        help='Maximum sequences for full gapHACk refinement (default: 300)')
@@ -628,6 +640,29 @@ def main():
         load_start = time.time()
         clusters, sequences, headers, unassigned_headers, header_mapping = load_clusters_from_directory(args.input_dir)
         timing['loading'] = time.time() - load_start
+
+        # Orient sequences if organism is specified
+        if args.organism:
+            from .utils import orient_sequences
+            oriented_seqs, oriented_hdrs, orient_warnings = orient_sequences(
+                sequences, headers, organism=args.organism
+            )
+            for w in orient_warnings:
+                logger.warning(w)
+            if not oriented_seqs:
+                logger.error("No sequences remaining after orientation filtering")
+                sys.exit(1)
+
+            # Rebuild sequence/header lists and filter clusters
+            kept = set(oriented_hdrs)
+            header_to_seq = dict(zip(oriented_hdrs, oriented_seqs))
+            sequences = [header_to_seq[h] for h in oriented_hdrs]
+            headers = list(oriented_hdrs)
+            for cid in list(clusters):
+                clusters[cid] = [h for h in clusters[cid] if h in kept]
+                if not clusters[cid]:
+                    del clusters[cid]
+            unassigned_headers = [h for h in unassigned_headers if h in kept]
 
         if len(clusters) < 2:
             logger.error(f"At least 2 clusters required for refinement (found {len(clusters)})")
@@ -701,7 +736,8 @@ def main():
             header_mapping=header_mapping,
             resume_state=resume_state,
             gap_method=args.gap_method,
-            alpha=args.alpha
+            alpha=args.alpha,
+            hp_normalize_min_length=args.hp_normalize_min_length
         )
         timing['refinement_total'] = time.time() - refinement_start
 

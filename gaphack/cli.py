@@ -14,6 +14,7 @@ from .target_clustering import TargetModeClustering
 from .version import __version__
 from .utils import (
     load_sequences_from_fasta,
+    orient_sequences,
     calculate_distance_matrix,
     save_clusters_to_file,
     validate_sequences
@@ -114,6 +115,30 @@ Examples:
              'If specified, algorithm will grow one cluster starting from these sequences.'
     )
     
+    # Sequence preprocessing
+    parser.add_argument(
+        '--organism',
+        type=str,
+        default=None,
+        metavar='CODE',
+        help='ITSx organism group code for pyitsx sequence orientation '
+             '(e.g., "F" for Fungi, "T" for Tracheophyta). '
+             'If set, sequences are oriented to consistent strand and '
+             'chimeric/undetectable sequences are discarded. Requires pyitsx.'
+    )
+
+    # Distance scoring options
+    parser.add_argument(
+        '--hp-normalize-min-length',
+        type=int,
+        default=1,
+        metavar='N',
+        help='Minimum homopolymer run length for normalization. '
+             'HP runs shorter than N are counted as edits instead of being normalized away. '
+             'Default 1 normalizes all HP length differences. '
+             'Use 6 to preserve signal from short homopolymer differences.'
+    )
+
     # Additional options
     parser.add_argument(
         '--export-metrics',
@@ -232,12 +257,23 @@ Examples:
                 for error in errors:
                     logging.error(f"  {error}")
                 sys.exit(1)
-            
+
+            # Orient sequences if organism is specified
+            if args.organism:
+                sequences, headers, orient_warnings = orient_sequences(
+                    sequences, headers, organism=args.organism
+                )
+                for w in orient_warnings:
+                    logging.warning(w)
+                if not sequences:
+                    logging.error("No sequences remaining after orientation filtering")
+                    sys.exit(1)
+
             # Conditional distance calculation - only full matrix for non-target mode
             if not args.target:
                 logging.info("Calculating pairwise distances using MSA-based method...")
 
-                distance_matrix = calculate_distance_matrix(sequences)
+                distance_matrix = calculate_distance_matrix(sequences, hp_normalize_min_length=args.hp_normalize_min_length)
                 logging.info("Distance calculation complete")
         
         # If target mode, find matching target sequences using sequence-based matching
@@ -288,7 +324,8 @@ Examples:
             logging.info(f"Creating MSA for {len(sequences)} sequences...")
             distance_provider = MSACachedDistanceProvider(
                 sequences,
-                headers
+                headers,
+                hp_normalize_min_length=args.hp_normalize_min_length
             )
 
             target_cluster, remaining_sequences, metrics = clustering.cluster(distance_provider, target_indices, sequences)

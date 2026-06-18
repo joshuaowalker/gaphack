@@ -6,7 +6,7 @@ This module provides helper functions for sequence processing and distance calcu
 
 import numpy as np
 from dataclasses import dataclass
-from typing import List, Tuple, Optional, Literal, Dict
+from typing import Callable, List, Tuple, Optional, Literal, Dict
 from Bio import SeqIO
 from Bio.Seq import Seq
 from Bio.SeqRecord import SeqRecord
@@ -50,6 +50,78 @@ def load_sequences_from_fasta(fasta_path: str) -> Tuple[List[str], List[str], Di
         raise
     
     return sequences, headers, header_mapping
+
+
+def orient_sequences(sequences: List[str], headers: List[str],
+                     organism: str = "F") -> Tuple[List[str], List[str], List[str]]:
+    """Orient sequences to consistent strand using pyitsx HMM-based detection.
+
+    Args:
+        sequences: List of DNA sequences
+        headers: List of sequence identifiers
+        organism: ITSx organism group code (default "F" for Fungi)
+
+    Returns:
+        Tuple of (oriented_sequences, oriented_headers, warnings) where
+        warnings lists any discarded chimeric/failed sequences.
+    """
+    try:
+        import pyitsx
+    except ImportError:
+        raise ImportError(
+            "pyitsx is required for sequence orientation but is not installed. "
+            "Install with: pip install pyitsx\n"
+            "ITSx HMM profiles must also be available (install ITSx or set PYITSX_HMM_DIR)."
+        )
+
+    try:
+        db = pyitsx.ProfileDB(organism=organism)
+    except Exception as e:
+        raise RuntimeError(
+            f"Failed to initialize pyitsx ProfileDB for organism '{organism}': {e}\n"
+            "Ensure ITSx is installed and HMM profiles are accessible."
+        ) from e
+
+    logging.info(f"Orienting {len(sequences)} sequences using pyitsx (organism={organism})...")
+
+    seq_tuples = list(zip(headers, sequences))
+    results = pyitsx.orient(seq_tuples, db)
+
+    header_to_idx = {h: i for i, h in enumerate(headers)}
+    oriented_sequences = []
+    oriented_headers = []
+    warnings = []
+    reverse_complemented = 0
+    already_correct = 0
+    failed = 0
+    chimeric = 0
+
+    for result in results:
+        seq_id = result.seq_id
+        idx = header_to_idx[seq_id]
+
+        if result.chimeric:
+            chimeric += 1
+            warnings.append(f"Chimeric sequence discarded: {seq_id}")
+            continue
+        elif result.strand is None:
+            failed += 1
+            warnings.append(f"Orientation failed (discarded): {seq_id}")
+            continue
+        elif result.strand == pyitsx.Strand.MINUS:
+            oriented_sequences.append(str(Seq(sequences[idx]).reverse_complement()))
+            oriented_headers.append(seq_id)
+            reverse_complemented += 1
+        else:
+            oriented_sequences.append(sequences[idx])
+            oriented_headers.append(seq_id)
+            already_correct += 1
+
+    logging.info(f"Orientation complete: {already_correct} kept, "
+                f"{reverse_complemented} reverse-complemented, "
+                f"{failed} failed, {chimeric} chimeric")
+
+    return oriented_sequences, oriented_headers, warnings
 
 
 def load_sequences_with_deduplication(fasta_path: str) -> Tuple[List[str], List[str], Dict[str, List[str]]]:
@@ -137,9 +209,20 @@ def run_spoa_msa(sequences: List[str]) -> Optional[List[str]]:
             SeqIO.write(seq_records, temp_input, "fasta")
             temp_input.flush()
 
-            # Run SPOA with -r 2 for FASTA alignment output
+            # Local alignment with linear gap scoring.
+            # Local (-l 0) because input sequences may have ragged edges from
+            # different primers or mixed loci (e.g., ITS2 vs full ITS).
+            # Linear gaps (-g == -e) reduce ambiguous alignment columns vs
+            # SPOA's default affine gap penalties.
             result = subprocess.run(
-                ['spoa', temp_input.name, '-r', '2'],
+                ['spoa', temp_input.name,
+                 '-r', '2',   # FASTA alignment output
+                 '-l', '0',   # local alignment (Smith-Waterman)
+                 '-m', '1',   # match score
+                 '-n', '-1',  # mismatch penalty
+                 '-g', '-1',  # gap open penalty (linear)
+                 '-e', '-1',  # gap extend penalty (linear)
+                 ],
                 capture_output=True,
                 text=True,
                 check=True
@@ -395,23 +478,25 @@ def filter_msa_positions(seq1_aligned: str, seq2_aligned: str) -> Tuple[str, str
     return _filter_msa_positions_python(seq1_aligned, seq2_aligned)
 
 
-_mismatch_counter = None
+# One mismatch counter per homopolymer threshold
+_mismatch_counters: Dict[int, Callable[[str, str], int]] = {}
 
 
-def _get_mismatch_counter():
+def _get_mismatch_counter(hp_normalize_min_length: int = 1) -> Callable[[str, str], int]:
     """Return a function (seq1_clean, seq2_clean) -> adjusted mismatch count.
 
     Uses the standardized MycoBLAST-style adjustment parameters:
-    end_skip=0, all normalizations=True, max_repeat=1.
+    end_skip=0, all normalizations=True, max_repeat=1, plus the given
+    homopolymer threshold (adjusted-identity's hp_normalize_min_length).
 
     Distance calculation only needs the mismatch count, so it uses
     adjusted_identity.score_alignment_metrics() (adjusted-identity 0.2.10+), which
     returns the same metrics as score_alignment() without building the annotated
     alignment strings.
     """
-    global _mismatch_counter
-    if _mismatch_counter is not None:
-        return _mismatch_counter
+    counter = _mismatch_counters.get(hp_normalize_min_length)
+    if counter is not None:
+        return counter
 
     try:
         import adjusted_identity
@@ -433,14 +518,15 @@ def _get_mismatch_counter():
         normalize_homopolymers=True,
         handle_iupac_overlap=True,
         normalize_indels=True,
-        max_repeat_motif_length=1
+        max_repeat_motif_length=1,
+        hp_normalize_min_length=hp_normalize_min_length
     )
 
     def count_mismatches(seq1_clean: str, seq2_clean: str) -> int:
         return score_metrics(seq1_clean, seq2_clean, params).mismatches
 
-    _mismatch_counter = count_mismatches
-    return _mismatch_counter
+    _mismatch_counters[hp_normalize_min_length] = count_mismatches
+    return count_mismatches
 
 
 def _read_int_env(name: str, default: int) -> int:
@@ -456,9 +542,10 @@ class PairScoreCache:
     """Bounded cache of pairwise scoring results, keyed by the aligned pair.
 
     For a pair of aligned sequences, the scored overlap and the adjusted mismatch
-    count depend only on the two aligned strings (the adjustment parameters are
-    fixed), so a result can be reused whenever the same two strings are scored
-    again. That happens a lot: refinement rebuilds the same alignments on every
+    count depend only on the two aligned strings and the homopolymer threshold (the
+    other adjustment parameters are fixed), so keys are (seq1_aligned, seq2_aligned,
+    hp_normalize_min_length) and a result is reused whenever the same pair is scored
+    again with the same threshold. That happens a lot: refinement rebuilds the same alignments on every
     iteration (cluster medoids, converging scopes), and analysis repeats the
     alignment of an unchanged set of sequences.
 
@@ -472,17 +559,17 @@ class PairScoreCache:
 
     def __init__(self, max_entries: int):
         self.max_entries = max_entries
-        self._entries: Dict[Tuple[str, str], Tuple[int, Optional[int]]] = {}
+        self._entries: Dict[Tuple[str, str, int], Tuple[int, Optional[int]]] = {}
         self.hits = 0
         self.misses = 0
 
     def __len__(self) -> int:
         return len(self._entries)
 
-    def __contains__(self, key: Tuple[str, str]) -> bool:
+    def __contains__(self, key: Tuple[str, str, int]) -> bool:
         return key in self._entries
 
-    def get(self, key: Tuple[str, str]) -> Optional[Tuple[int, Optional[int]]]:
+    def get(self, key: Tuple[str, str, int]) -> Optional[Tuple[int, Optional[int]]]:
         entry = self._entries.get(key)
         if entry is None:
             self.misses += 1
@@ -490,7 +577,7 @@ class PairScoreCache:
             self.hits += 1
         return entry
 
-    def put(self, key: Tuple[str, str], overlap_len: int, mismatches: Optional[int]) -> None:
+    def put(self, key: Tuple[str, str, int], overlap_len: int, mismatches: Optional[int]) -> None:
         if self.max_entries <= 0:
             return
         if key not in self._entries and len(self._entries) >= self.max_entries:
@@ -513,7 +600,8 @@ pair_score_cache = PairScoreCache(_read_int_env("GAPHACK_PAIR_CACHE_SIZE", 200_0
 def compute_msa_distance_detailed(seq1_aligned: str, seq2_aligned: str,
                                    original_len1: Optional[int] = None,
                                    original_len2: Optional[int] = None,
-                                   normalization_length: Optional[int] = None) -> MSADistanceResult:
+                                   normalization_length: Optional[int] = None,
+                                   hp_normalize_min_length: int = 1) -> MSADistanceResult:
     """Compute distance between two sequences from an MSA, returning detailed results.
 
     Uses standardized MycoBLAST-style adjustment parameters to score a
@@ -528,6 +616,8 @@ def compute_msa_distance_detailed(seq1_aligned: str, seq2_aligned: str,
                       If not provided, will be calculated from aligned sequence.
         normalization_length: Length to use for normalized distance (typically
                              median sequence length in MSA). Required.
+        hp_normalize_min_length: adjusted-identity's homopolymer threshold: length
+                             differences in shorter runs count as edits.
 
     Returns:
         MSADistanceResult with both distance metrics, or invalid result if
@@ -546,7 +636,7 @@ def compute_msa_distance_detailed(seq1_aligned: str, seq2_aligned: str,
             is_valid=False
         )
 
-    count_mismatches = _get_mismatch_counter()
+    count_mismatches = _get_mismatch_counter(hp_normalize_min_length)
 
     # Calculate original sequence lengths if not provided
     # Original length = count of non-gap characters (excluding both '.' and '-')
@@ -560,8 +650,9 @@ def compute_msa_distance_detailed(seq1_aligned: str, seq2_aligned: str,
         logging.debug("Empty sequence detected in MSA alignment")
         return invalid_result()
 
-    # Reuse the result if this exact aligned pair has been scored before
-    cache_key = (seq1_aligned, seq2_aligned)
+    # Reuse the result if this exact aligned pair has been scored before (with the same
+    # homopolymer threshold, which changes the mismatch count)
+    cache_key = (seq1_aligned, seq2_aligned, hp_normalize_min_length)
     cached = pair_score_cache.get(cache_key)
     if cached is not None:
         overlap_len, mismatches = cached
@@ -618,7 +709,8 @@ def compute_msa_distance_detailed(seq1_aligned: str, seq2_aligned: str,
 def compute_msa_distance(seq1_aligned: str, seq2_aligned: str,
                          original_len1: Optional[int] = None,
                          original_len2: Optional[int] = None,
-                         normalization_length: Optional[int] = None) -> float:
+                         normalization_length: Optional[int] = None,
+                         hp_normalize_min_length: int = 1) -> float:
     """Compute distance between two sequences from an MSA.
 
     Uses standardized MycoBLAST-style adjustment parameters to score a
@@ -646,7 +738,8 @@ def compute_msa_distance(seq1_aligned: str, seq2_aligned: str,
     result = compute_msa_distance_detailed(
         seq1_aligned, seq2_aligned,
         original_len1, original_len2,
-        normalization_length
+        normalization_length,
+        hp_normalize_min_length
     )
 
     if not result.is_valid:
@@ -656,7 +749,8 @@ def compute_msa_distance(seq1_aligned: str, seq2_aligned: str,
 
 
 def calculate_distance_matrix(sequences: List[str],
-                            show_progress: bool = True) -> np.ndarray:
+                            show_progress: bool = True,
+                            hp_normalize_min_length: int = 1) -> np.ndarray:
     """
     Calculate pairwise distance matrix for sequences using MSA-based scoring.
 
@@ -725,7 +819,8 @@ def calculate_distance_matrix(sequences: List[str],
                 aligned_sequences[j],
                 original_len1=len(sequences[i]),
                 original_len2=len(sequences[j]),
-                normalization_length=normalization_length
+                normalization_length=normalization_length,
+                hp_normalize_min_length=hp_normalize_min_length
             )
             distance_matrix[i, j] = dist
             distance_matrix[j, i] = dist

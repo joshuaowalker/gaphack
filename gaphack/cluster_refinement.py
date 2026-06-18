@@ -761,7 +761,8 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
                                               target_percentile: int = 95, cluster_id_generator=None,
                                               quiet: bool = True, gap_method: str = 'global',
                                               alpha: float = 0.0,
-                                              return_distance_data: bool = False) -> Tuple[Dict[str, List[str]], Dict]:
+                                              return_distance_data: bool = False,
+                                              hp_normalize_min_length: int = 1) -> Tuple[Dict[str, List[str]], Dict]:
     """Apply full gapHACk clustering to a scope of sequences, returning clusters and metadata.
 
     Args:
@@ -783,7 +784,8 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
     # Create MSA-based distance provider for scope
     # This provides consistent alignment across all sequences in the scope
     from .distance_providers import MSACachedDistanceProvider
-    msa_provider = MSACachedDistanceProvider(scope_sequences, scope_headers)
+    msa_provider = MSACachedDistanceProvider(scope_sequences, scope_headers,
+                                               hp_normalize_min_length=hp_normalize_min_length)
 
     # Build distance matrix from MSA
     distance_matrix = msa_provider.build_distance_matrix()
@@ -854,7 +856,8 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
 def apply_full_gaphack_to_scope(scope_sequences: List[str], scope_headers: List[str], min_split: float = 0.005,
                                 max_lump: float = 0.02, target_percentile: int = 95, cluster_id_generator=None,
                                 quiet: bool = True, gap_method: str = 'global',
-                                alpha: float = 0.0) -> Dict[str, List[str]]:
+                                alpha: float = 0.0,
+                                hp_normalize_min_length: int = 1) -> Dict[str, List[str]]:
     """Apply full gapHACk clustering to a scope of sequences.
 
     Args:
@@ -867,14 +870,14 @@ def apply_full_gaphack_to_scope(scope_sequences: List[str], scope_headers: List[
         quiet: If True, suppress verbose logging (default: True)
         gap_method: Gap calculation method ('global' or 'local')
         alpha: Parsimony parameter for local gap (default: 0.0)
+        hp_normalize_min_length: Minimum HP run length for normalization (default: 1)
 
     Returns:
         Dict mapping cluster_id -> list of sequence headers
     """
-    # Use the metadata version and just return the clusters
     clusters, _ = apply_full_gaphack_to_scope_with_metadata(scope_sequences, scope_headers, min_split, max_lump,
                                                             target_percentile, cluster_id_generator, quiet, gap_method,
-                                                            alpha)
+                                                            alpha, hp_normalize_min_length=hp_normalize_min_length)
     return clusters
 
 
@@ -962,7 +965,8 @@ def iterative_refinement(
     header_mapping: Optional[Dict[str, str]] = None,
     resume_state: Optional[Dict] = None,
     gap_method: str = 'global',
-    alpha: float = 0.0
+    alpha: float = 0.0,
+    hp_normalize_min_length: int = 1
 ) -> Tuple[Dict[str, List[str]], 'ProcessingStageInfo']:
     """Iteratively refine clusters using neighborhood-based seeding.
 
@@ -1056,7 +1060,8 @@ def iterative_refinement(
             search_method=config.search_method,
             show_progress=True,
             close_threshold=close_threshold,  # Include all neighbors within close_threshold
-            medoid_computation_cache=medoid_computation_cache
+            medoid_computation_cache=medoid_computation_cache,
+            hp_normalize_min_length=hp_normalize_min_length
         )
         graph_time = time.time() - graph_start
         timing['proximity_graphs'].append(graph_time)
@@ -1195,7 +1200,8 @@ def iterative_refinement(
                 quiet=True,
                 gap_method=gap_method,
                 alpha=alpha,
-                return_distance_data=True  # Request distance data for incremental metrics
+                return_distance_data=True,
+                hp_normalize_min_length=hp_normalize_min_length
             )
 
             # Compute convergence metrics for output clusters using scope distance matrix
@@ -1494,7 +1500,8 @@ def refine_clusters(
     header_mapping: Optional[Dict[str, str]] = None,
     resume_state: Optional[Dict] = None,
     gap_method: str = 'global',
-    alpha: float = 0.0
+    alpha: float = 0.0,
+    hp_normalize_min_length: int = 1
 ) -> Tuple[Dict[str, List[str]], 'ProcessingStageInfo']:
     """Iteratively refine clusters using neighborhood-based approach.
 
@@ -1556,7 +1563,8 @@ def refine_clusters(
         header_mapping=header_mapping,
         resume_state=resume_state,
         gap_method=gap_method,
-        alpha=alpha
+        alpha=alpha,
+        hp_normalize_min_length=hp_normalize_min_length
     )
 
     logger.info("=" * 80)
