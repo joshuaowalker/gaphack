@@ -55,7 +55,36 @@ The beam search implementation can be found in git history if needed for future 
 
 ## Technical Debt and Known Issues
 
-(No current issues)
+### Bridge Sensitivity (Known Failure Mode)
+Low-coverage "bridge" sequences — e.g. partials covering only a conserved region —
+can defeat gap optimization. A sequence that spans few of the discriminating sites
+between two divergent lineages appears near-identical to both (its votes are noise),
+so the agglomerative path merges through it; once lineages share a cluster on the
+path, no later partition can separate them. Observed on real curation data (ca04
+case: one 583bp conserved-span partial at ~99.8% identity to both a tight core and
+a ~4% divergent pair covered only 4 of 52 discriminating sites; removing that one
+sequence flipped the output from a degenerate result to the correct 82+2 split at
+local gap 0.294). The same artifact also defeats tree methods (spurious long branch),
+so this is not specific to gapHACk's algorithm.
+
+**Mitigation**: prefilter low-coverage members (scored span < ~0.9 × cluster median),
+cluster the full-coverage set, then post-assign set-asides by identity margin
+(decisive margin → assign; near-tie → flag as unresolved bridge).
+
+**Potential in-gapHACk fix (future work)**: coverage-aware clustering — exclude or
+down-weight low-span sequences during merge path formation and post-assign them.
+
+### Gap-Model Sensitivity for Mixed-Span Inputs
+The linear-gap SPOA settings (`-g -1 -e -1`, chosen to reduce ambiguous alignment
+columns) shift identities for clusters mixing full-ITS and ITS2-only members,
+relative to SPOA's default affine penalties: up to ~0.09 identity through the full
+pipeline on the Balsamia CA01 trio (raw `score_alignment` without indel
+normalization swings up to ~0.45, in curation work that needed
+affine gaps for such clusters). Clean exact-subsequence pairs are immune; the
+distortion needs a third sequence pulling the POA graph. Characterization tests
+pin current behavior: `tests/test_utils.py::TestMixedSpanDistances` with fixture
+`tests/test_data/balsamia_ca01_v0617.fasta`. If MSA gap parameters change,
+re-validate against mixed-span clusters.
 
 ### Performance Considerations
 

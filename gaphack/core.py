@@ -174,6 +174,21 @@ def _evaluate_merge_pairs_multiprocess_worker(args):
     return _worker_instance.evaluate_pairs_offset(start_offset, count)
 
 
+def _percentile_from_sorted(sorted_values, percentile: float) -> float:
+    """Calculate percentile from sorted values with linear interpolation."""
+    if not sorted_values:
+        return 0.0
+
+    index = (len(sorted_values) - 1) * (percentile / 100.0)
+    if index == int(index):
+        return sorted_values[int(index)]
+    else:
+        lower_idx = int(index)
+        upper_idx = min(lower_idx + 1, len(sorted_values) - 1)
+        fraction = index - lower_idx
+        return sorted_values[lower_idx] + fraction * (sorted_values[upper_idx] - sorted_values[lower_idx])
+
+
 class DistanceCache:
     """Cache for both intra-cluster and inter-cluster distances to avoid recomputation."""
     
@@ -265,55 +280,22 @@ class GapCalculator:
     def __init__(self, target_percentile: int = 95):
         self.target_percentile = target_percentile
     
-    def calculate_percentile_cluster_distance(self, cluster1: Set[int], cluster2: Set[int], 
+    def calculate_percentile_cluster_distance(self, cluster1: Set[int], cluster2: Set[int],
                                              cache: DistanceCache) -> float:
-        """Calculate percentile distance for merged cluster without materializing the merged cluster."""
-        # Get sorted distances from cache
-        distances1 = cache.get_intra_distances(cluster1)
-        distances2 = cache.get_intra_distances(cluster2)
+        """
+        Calculate percentile linkage distance between two clusters.
+
+        Uses the target percentile of the inter-cluster (between-cluster) distances only,
+        consistent with Phase 1 percentile complete linkage. Pooling in intra-cluster
+        distances would dilute the linkage for size-asymmetric merges, letting a large
+        cluster absorb a small distant one without the max_lump gate ever firing.
+        """
         inter_distances = cache.get_inter_distances(cluster1, cluster2)
-        
-        # Calculate target percentile index for the merged list
-        total_distances = len(distances1) + len(distances2) + len(inter_distances)
-        if total_distances == 0:
-            return 0.0
-            
-        percentile_idx = int(total_distances * (self.target_percentile / 100.0))
-        if percentile_idx >= total_distances:
-            percentile_idx = total_distances - 1
-        
-        # Walk the three sorted lists in parallel until we reach the percentile index
-        i1 = i2 = i_inter = 0
-        current_idx = 0
-        
-        while current_idx <= percentile_idx:
-            candidates = []
-            if i1 < len(distances1):
-                candidates.append((distances1[i1], 1))
-            if i2 < len(distances2):
-                candidates.append((distances2[i2], 2))
-            if i_inter < len(inter_distances):
-                candidates.append((inter_distances[i_inter], 3))
-            
-            # Find minimum
-            min_val, source = min(candidates)
-            
-            # If we've reached the target index, return this value
-            if current_idx == percentile_idx:
-                return min_val
-            
-            # Advance the appropriate pointer
-            if source == 1:
-                i1 += 1
-            elif source == 2:
-                i2 += 1
-            else:
-                i_inter += 1
-            
-            current_idx += 1
-        
-        # Should never reach here, but fallback
-        return 0.0
+        if not inter_distances:
+            # No measurable distances between the clusters - keep them split
+            return float('inf')
+
+        return _percentile_from_sorted(inter_distances, self.target_percentile)
     
     def calculate_incremental_gap(self, clusters: List[Set[int]], merge_i: int, merge_j: int, 
                                   cache: DistanceCache) -> float:
@@ -524,66 +506,25 @@ class LocalGapCalculator:
 
     def _calculate_percentile(self, sorted_values: List[float], percentile: float) -> float:
         """Calculate percentile from sorted values with linear interpolation."""
-        if not sorted_values:
-            return 0.0
-
-        index = (len(sorted_values) - 1) * (percentile / 100.0)
-        if index == int(index):
-            return sorted_values[int(index)]
-        else:
-            lower_idx = int(index)
-            upper_idx = min(lower_idx + 1, len(sorted_values) - 1)
-            fraction = index - lower_idx
-            return sorted_values[lower_idx] + fraction * (sorted_values[upper_idx] - sorted_values[lower_idx])
+        return _percentile_from_sorted(sorted_values, percentile)
 
     def calculate_percentile_cluster_distance(self, cluster1: Set[int], cluster2: Set[int],
                                              cache: DistanceCache) -> float:
         """
-        Calculate percentile distance for merged cluster (for max_lump check).
-        Uses the first (most permissive) percentile for linkage decisions.
+        Calculate percentile linkage distance between two clusters (for max_lump check).
+
+        Uses the first (lowest, most permissive) percentile of the inter-cluster
+        (between-cluster) distances only, consistent with Phase 1 percentile complete
+        linkage. Pooling in intra-cluster distances would dilute the linkage for
+        size-asymmetric merges, letting a large cluster absorb a small distant one
+        without the max_lump gate ever firing.
         """
-        distances1 = cache.get_intra_distances(cluster1)
-        distances2 = cache.get_intra_distances(cluster2)
         inter_distances = cache.get_inter_distances(cluster1, cluster2)
+        if not inter_distances:
+            # No measurable distances between the clusters - keep them split
+            return float('inf')
 
-        total_distances = len(distances1) + len(distances2) + len(inter_distances)
-        if total_distances == 0:
-            return 0.0
-
-        # Use first (lowest) percentile for most permissive linkage
-        intra_percentile = self.percentiles[0]
-        percentile_idx = int(total_distances * (intra_percentile / 100.0))
-        if percentile_idx >= total_distances:
-            percentile_idx = total_distances - 1
-
-        # Walk three sorted lists to find value at percentile_idx
-        i1 = i2 = i_inter = 0
-        current_idx = 0
-
-        while current_idx <= percentile_idx:
-            candidates = []
-            if i1 < len(distances1):
-                candidates.append((distances1[i1], 1))
-            if i2 < len(distances2):
-                candidates.append((distances2[i2], 2))
-            if i_inter < len(inter_distances):
-                candidates.append((inter_distances[i_inter], 3))
-
-            min_val, source = min(candidates)
-
-            if current_idx == percentile_idx:
-                return min_val
-
-            if source == 1:
-                i1 += 1
-            elif source == 2:
-                i2 += 1
-            else:
-                i_inter += 1
-
-            current_idx += 1
-
-        return 0.0
+        return _percentile_from_sorted(inter_distances, self.percentiles[0])
 
     def calculate_cluster_gap(self, cluster_idx: int, clusters: List[Set[int]],
                              cache: DistanceCache) -> float:
@@ -817,6 +758,17 @@ class GapOptimizedClustering:
             # GapCalculator returns a dict with percentile metrics
             current_gap = gap_metrics[f'p{self.target_percentile}']['gap_size']
 
+        # Seed best-config tracking with the Phase 1 result: the configuration entering
+        # Phase 2 is a legitimate candidate partition and may already have the best gap
+        # (e.g. two clean species within max_lump would otherwise be lost to the merge path)
+        best_config = {
+            'clusters': copy.deepcopy(clusters),
+            'gap_size': float(current_gap),
+            'merge_distance': float(self.min_split),
+            'gap_percentile': self.target_percentile,
+            'gap_metrics': gap_metrics
+        }
+
         # Phase 2: Gap-aware merging between thresholds
         self.logger.info(f"Running gap-optimized clustering.")
 
@@ -920,7 +872,7 @@ class GapOptimizedClustering:
             self.logger.debug(f"Gap optimization complete: merged down to single cluster")
         
         # If no gap was ever calculated, use current clustering state
-        if best_config['gap_size'] == -1:
+        if best_config['gap_metrics'] is None:
             self.logger.info(f"Gap optimization found no gaps within thresholds. Using current clustering state with {len(clusters)} clusters.")
             best_config['clusters'] = clusters
             best_config['merge_distance'] = self.max_lump
@@ -951,8 +903,16 @@ class GapOptimizedClustering:
         final_clusters.sort(key=len, reverse=True)
         singletons = list(singletons_set)
         
+        # A single-cluster configuration has no inter-cluster distances, so its gap is
+        # undefined and defaults to 0.0; it wins only when no multi-cluster partition
+        # scored a positive gap. Make that verdict explicit rather than silent.
+        if len(best_config['clusters']) == 1:
+            self.logger.info(
+                "Best configuration is a single cluster: no multi-cluster partition achieved "
+                "a positive gap within thresholds (single-cluster gap is undefined, reported as 0.0)")
+
         # Report gap components from the best configuration
-        if best_config['gap_metrics']:
+        if best_config['gap_metrics'] is not None:
             if self.gap_method == 'local':
                 # For local gap, best_config['gap_metrics'] is a float
                 self.logger.info(f"Gap optimization complete. Best local gap: {best_config['gap_size']:.4f}")

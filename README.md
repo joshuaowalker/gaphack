@@ -710,9 +710,13 @@ Between `min_threshold` and `max_threshold` (default: 0.02 or 2%):
 
 - **`min_split`**: Defines the boundary between Phase 1 (fast lumping) and Phase 2 (gap optimization). Sequences closer than this are assumed to represent intraspecific variation and are lumped together.
 
-- **`max_lump`**: Upper limit for cluster lumping. Distances beyond this are assumed to represent interspecific divergence and clusters are kept split.
+- **`max_lump`**: Upper limit for cluster lumping. Distances beyond this are assumed to represent interspecific divergence and clusters are kept split. Enforced via percentile linkage on the distances between the two clusters being considered, so a small fraction of pairs (above the linkage percentile) may exceed it within a merged cluster.
 
 - **`target_percentile`**: Which percentile to use for gap optimization and linkage decisions (e.g., 95 = P95 gap). Higher percentiles are more robust to outliers but may be less sensitive to true gaps.
+
+#### Known Limitation: Low-Coverage "Bridge" Sequences
+
+Partial sequences covering only conserved regions can distort clustering. A sequence that spans few of the sites discriminating two divergent lineages appears near-identical to both, so the agglomerative merge path can join lineages through it — after which no partition on the path can separate them. If clustering unexpectedly lumps groups you believe are distinct, check for short or low-coverage members sitting at high identity to multiple groups; prefiltering such sequences (e.g. scored span below ~90% of the cluster median) and assigning them afterward by identity margin typically restores the expected structure. This artifact is not specific to gapHACk — the same sequences also produce spurious results in phylogenetic tree methods.
 
 ### Iterative Refinement (gaphack-refine)
 

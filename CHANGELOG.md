@@ -15,6 +15,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are reused across refinement iterations by membership, so whichever order came first
   stuck. Medoids are now always computed from the members in input order, so a medoid
   depends only on which sequences are in the cluster.
+- **max_lump is now enforced for size-asymmetric merges**: The Phase 2 merge gate
+  previously computed its percentile over the pooled merged-cluster distances
+  (intra + inter), so a large cluster could absorb a small distant cluster — the
+  few large inter-cluster distances vanished into the percentile. A degenerate
+  full lump could then win selection with a default gap of 0.0 despite requiring
+  merges well beyond `--max-lump`. The gate now uses the percentile of the
+  distances *between* the two clusters, consistent with Phase 1 linkage and the
+  documented behavior. Results may contain more clusters than before for datasets
+  where a large cluster previously swallowed small distant ones.
+- **Initial Phase 2 configuration is now a selection candidate**: The clustering
+  state entering Phase 2 was never seeded into best-config tracking, so a correct
+  partition (e.g. two clean species separated by less than `--max-lump`) could be
+  lost to the merge path and replaced by a single merged cluster with gap 0.0.
+- Clusters with no measurable inter-cluster distances (all comparisons NaN) are
+  now kept split instead of treated as merge candidates at distance 0.0.
+
+### Changed
+- When the best configuration is a single cluster (whose gap is undefined and
+  reported as 0.0), gaphack now logs an explicit "no multi-cluster partition
+  achieved a positive gap" verdict instead of reporting it silently.
+
+### Documentation
+- Documented low-coverage "bridge" sequences (e.g. conserved-region-only partials)
+  as a known failure mode: a sequence spanning few discriminating sites can appear
+  near-identical to multiple divergent lineages and distort the agglomerative
+  merge path.
+- Documented gap-model sensitivity for mixed-span inputs (full-ITS + ITS2-only in
+  one MSA): linear vs affine SPOA penalties shift identities by up to ~0.09
+  through the pipeline on the new Balsamia CA01 fixture.
+
+### Tests
+- Regression tests for max_lump gate enforcement and initial-config tracking
+  (`tests/test_core.py::TestMaxLumpEnforcement`).
+- Mixed-span distance characterization tests with vendored Balsamia CA01 fixture
+  (`tests/test_utils.py::TestMixedSpanDistances`,
+  `tests/test_data/balsamia_ca01_v0617.fasta`).
 
 ## [0.7.2] - 2026-11-19
 
