@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.8.0] - Unreleased
 
 ### Fixed
 - **A cluster's medoid could depend on the order of its members**: medoids were computed
@@ -32,9 +32,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now kept split instead of treated as merge candidates at distance 0.0.
 
 ### Changed
+- **`--hp-normalize-min-length` default changed from 1 to 6** (all CLIs and
+  library defaults). Homopolymer run-length differences in runs shorter than 6
+  now count as edits instead of being normalized away — short-run HP differences
+  are signal (per-position HP error stays at the non-HP baseline through run
+  length 5). This is the substantive behavior change of this release for
+  divergence-boundary cases: on the Russula katarinae/olympiana pair, hp=1
+  leaves 2,209 cross-species pairs within 0.005 distance, hp=6 leaves zero.
+  Use `--hp-normalize-min-length 1` for the old behavior.
+- **SPOA MSA scoring switched from linear gap penalties to SPOA defaults**
+  (convex).
+  Benchmarking showed identical partitions on every labeled test set and 2-4x
+  better per-pair fidelity in the decision zone; distances shift slightly for
+  divergence-boundary and mixed-span pairs.
 - When the best configuration is a single cluster (whose gap is undefined and
   reported as 0.0), gaphack now logs an explicit "no multi-cluster partition
   achieved a positive gap" verdict instead of reporting it silently.
+
+### Added
+- `tie_break_epsilon` parameter on `GapOptimizedClustering`, exposed as
+  `--tie-break-epsilon` on `gaphack` and `gaphack-refine` and plumbed through
+  refinement's internal gapHACk calls. **Default "auto"** derives epsilon per
+  run (or per refinement scope) as half the distance-lattice quantum,
+  1/(2 * normalization_length): within one run all normalized distances sit on
+  a lattice of spacing 1/L (integer adjusted-mismatch counts over the shared
+  median normalization length L), so sub-lattice objective differences come
+  from percentile interpolation, not evidence. The derived epsilon and its L
+  are logged at INFO level. The merge-selection contract with epsilon > 0:
+  gap scores are quantized into epsilon-wide buckets (floor(gap/epsilon));
+  within a bucket, the candidate with the smaller merge distance wins; across
+  buckets, the higher bucket wins. This is a total order, so single-process
+  scans and multiprocess per-chunk reduction deterministically select the same
+  merge (verified byte-identical). Resolves knife-edge near-ties — candidate
+  merges whose gap scores differ by less than metric noise — in favor of
+  merging clusters that are actually close, instead of letting percentile
+  dilution steer a small cluster into a large distant one. Explicit numeric
+  values override auto; epsilon = 0 preserves the historical behavior exactly
+  (pure gap comparison, first-scanned candidate wins ties), and auto falls
+  back to 0 when no normalization length is available (precomputed matrices).
 
 ### Documentation
 - Documented low-coverage "bridge" sequences (e.g. conserved-region-only partials)

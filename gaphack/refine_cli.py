@@ -26,6 +26,13 @@ from .version import __version__
 logger = logging.getLogger(__name__)
 
 
+def _tie_break_epsilon_type(value: str):
+    """Parse --tie-break-epsilon: a non-negative float or the string 'auto'."""
+    if value == 'auto':
+        return 'auto'
+    return float(value)
+
+
 def load_clusters_from_directory(input_dir: Path) -> Tuple[
     Dict[str, List[str]],  # clusters: cluster_id → sequence_headers
     List[str],              # all_sequences
@@ -582,10 +589,16 @@ def main():
                             'consistent strand and chimeric sequences are discarded.')
 
     # Distance scoring options
-    parser.add_argument('--hp-normalize-min-length', type=int, default=1, metavar='N',
+    parser.add_argument('--hp-normalize-min-length', type=int, default=6, metavar='N',
                        help='Minimum homopolymer run length for normalization. '
                             'HP runs shorter than N are counted as edits. '
-                            'Default 1 normalizes all. Use 6 to preserve short HP differences.')
+                            'Default 6 preserves short HP differences as signal. Use 1 to normalize all.')
+    parser.add_argument('--tie-break-epsilon', type=_tie_break_epsilon_type, default='auto', metavar='E',
+                       help='Gap-score quantum for merge tie-breaking in scope refinement. '
+                            'Near-tied candidate merges are ranked by smaller merge distance. '
+                            'Default "auto" derives epsilon per scope as '
+                            '1/(2 x scope median sequence length). Use 0.0 for the historical '
+                            'pure-gap behavior.')
 
     # Advanced refinement parameters
     parser.add_argument('--max-scope-size', type=int, default=300,
@@ -737,7 +750,8 @@ def main():
             resume_state=resume_state,
             gap_method=args.gap_method,
             alpha=args.alpha,
-            hp_normalize_min_length=args.hp_normalize_min_length
+            hp_normalize_min_length=args.hp_normalize_min_length,
+            tie_break_epsilon=args.tie_break_epsilon
         )
         timing['refinement_total'] = time.time() - refinement_start
 

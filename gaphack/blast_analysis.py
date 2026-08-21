@@ -355,7 +355,7 @@ class BlastAnalyzer:
                  target_percentile: int = 100,
                  show_progress: bool = True,
                  find_nearest_cluster: bool = False,
-                 hp_normalize_min_length: int = 1):
+                 hp_normalize_min_length: int = 6):
         """
         Initialize the BLAST analyzer.
 

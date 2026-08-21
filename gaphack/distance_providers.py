@@ -37,7 +37,7 @@ class MSACachedDistanceProvider(DistanceProvider):
     """
 
     def __init__(self, sequences: List[str], headers: Optional[List[str]] = None,
-                 hp_normalize_min_length: int = 1):
+                 hp_normalize_min_length: int = 6):
         """Initialize with sequences and create MSA.
 
         Args:

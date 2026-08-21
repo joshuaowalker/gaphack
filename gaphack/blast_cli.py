@@ -147,9 +147,9 @@ Output fields:
     parser.add_argument(
         '--hp-normalize-min-length',
         type=int,
-        default=1,
+        default=6,
         metavar='N',
-        help='Minimum homopolymer run length for normalization (default: 1 = normalize all)'
+        help='Minimum homopolymer run length for normalization (default: 6 = preserve short-run HP signal; 1 = normalize all)'
     )
     parser.add_argument(
         '--organism',

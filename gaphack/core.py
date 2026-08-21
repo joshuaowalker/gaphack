@@ -8,11 +8,30 @@ genetic distances.
 
 import logging
 import copy
-from typing import List, Dict, Tuple, Optional, Set
+import math
+from typing import List, Dict, Tuple, Optional, Set, Union
 import numpy as np
 from tqdm import tqdm
 from concurrent.futures import ProcessPoolExecutor
 import os
+
+
+def _merge_candidate_key(gap: float, merge_distance: float, epsilon: float) -> tuple:
+    """Comparison key for choosing among candidate merges.
+
+    With epsilon == 0 the key is the gap alone (first-scanned candidate wins
+    ties, the historical behavior). With epsilon > 0, gaps are quantized into
+    epsilon-wide buckets and candidates in the same bucket are ranked by
+    smaller merge distance. This resolves knife-edge near-ties (candidate
+    merges whose gap scores differ by less than metric noise) in favor of
+    merging clusters that are actually close, instead of letting percentile
+    dilution steer a small cluster into a large distant one. Quantization
+    keeps the ordering a total order, so single-process scans and multiprocess
+    per-chunk reduction pick the same winner.
+    """
+    if epsilon > 0 and math.isfinite(gap):
+        return (math.floor(gap / epsilon), -merge_distance)
+    return (gap, 0.0)
 
 
 
@@ -24,7 +43,7 @@ class PersistentWorker:
     """
     
     def __init__(self, distance_matrix, min_split, max_lump, target_percentile, gap_method='global',
-                 alpha=0.0):
+                 alpha=0.0, tie_break_epsilon=0.0):
         """Initialize worker with persistent cache and gap calculator."""
         self.distance_matrix = distance_matrix
         self.min_split = min_split
@@ -32,6 +51,7 @@ class PersistentWorker:
         self.target_percentile = target_percentile
         self.gap_method = gap_method
         self.alpha = alpha
+        self.tie_break_epsilon = tie_break_epsilon
 
         # Create persistent instances that will be reused
         self.cache = DistanceCache(distance_matrix)
@@ -123,13 +143,14 @@ class PersistentWorker:
                     gap = self.gap_calculator.calculate_incremental_gap(
                         clusters, i, j, self.cache
                     )
-                    
-                    # Update best if this gap is better
-                    if gap > best_gap:
+
+                    # Update best if this candidate ranks higher
+                    if (_merge_candidate_key(gap, merge_distance, self.tie_break_epsilon) >
+                            _merge_candidate_key(best_gap, best_merge_distance, self.tie_break_epsilon)):
                         best_gap = gap
                         best_merge_i, best_merge_j = i, j
                         best_merge_distance = merge_distance
-                        
+
                 except Exception as e:
                     logging.debug(f"Gap calculation failed for merge ({i},{j}): {e}")
 
@@ -153,11 +174,11 @@ _worker_instance = None
 
 
 def _init_worker(distance_matrix, min_split, max_lump, target_percentile, gap_method='global',
-                 alpha=0.0):
+                 alpha=0.0, tie_break_epsilon=0.0):
     """Initialize persistent worker instance for this process."""
     global _worker_instance
     _worker_instance = PersistentWorker(distance_matrix, min_split, max_lump, target_percentile, gap_method,
-                                       alpha)
+                                       alpha, tie_break_epsilon)
 
 
 def _evaluate_merge_pairs_multiprocess_worker(args):
@@ -641,7 +662,8 @@ class GapOptimizedClustering:
                  num_threads: Optional[int] = None,
                  single_process: bool = False,
                  gap_method: str = 'local',
-                 alpha: float = 0.0):
+                 alpha: float = 0.0,
+                 tie_break_epsilon: Union[float, str] = "auto"):
         """
         Initialize the gap-optimized clustering algorithm.
 
@@ -661,6 +683,19 @@ class GapOptimizedClustering:
             alpha: Parsimony parameter for local gap - controls cluster count preference (default 0.0)
                    Only used when gap_method='local'. 0.0 = no parsimony (maximize total gap),
                    1.0 = strong parsimony (mean gap per cluster), 0.5 = moderate balance.
+            tie_break_epsilon: Gap-score quantum for merge tie-breaking (default 0.0 = off).
+                   When > 0, candidate merges whose gap scores fall in the same
+                   epsilon-wide bucket are ranked by smaller merge distance. This
+                   resolves knife-edge near-ties in favor of merging clusters that
+                   are actually close, instead of letting percentile dilution steer
+                   a small cluster into a large distant one.
+                   The string "auto" derives epsilon per run as 1/(2*normalization_length):
+                   distances sit on a lattice of spacing 1/L (integer adjusted-mismatch
+                   counts over the shared median normalization length L), so sub-lattice
+                   objective differences come from percentile interpolation, not evidence;
+                   half a lattice quantum is the chosen balance. Requires the caller to
+                   pass normalization_length to cluster(); without it, auto falls back
+                   to 0.0 (tie-breaking disabled) with a log message.
         """
         self.min_split = min_split
         self.max_lump = max_lump
@@ -671,24 +706,52 @@ class GapOptimizedClustering:
         self.single_process = single_process
         self.gap_method = gap_method
         self.alpha = alpha
+        if tie_break_epsilon != "auto":
+            tie_break_epsilon = float(tie_break_epsilon)
+            if tie_break_epsilon < 0:
+                raise ValueError(f"tie_break_epsilon must be >= 0 or 'auto', got {tie_break_epsilon}")
+        self.tie_break_epsilon = tie_break_epsilon
 
         # Validate gap_method
         if self.gap_method not in ['global', 'local']:
             raise ValueError(f"gap_method must be 'global' or 'local', got '{self.gap_method}'")
-        
-    def cluster(self, distance_matrix: np.ndarray) -> Tuple[List[List[int]], List[int], Dict]:
+
+    def _resolve_tie_break_epsilon(self, normalization_length: Optional[int]) -> float:
+        """Resolve tie_break_epsilon to a numeric value for this run.
+
+        "auto" derives half the distance-lattice quantum, 1/(2*L), from the
+        normalization length L the distance matrix was built with.
+        """
+        if self.tie_break_epsilon != "auto":
+            return float(self.tie_break_epsilon)
+
+        if normalization_length and normalization_length > 0:
+            epsilon = 1.0 / (2 * normalization_length)
+            self.logger.info(f"Tie-break epsilon (auto): {epsilon:.6f} "
+                             f"= 1/(2*{normalization_length}bp normalization length)")
+            return epsilon
+
+        self.logger.info("Tie-break epsilon 'auto' requested but no normalization length "
+                         "available; tie-breaking disabled for this run")
+        return 0.0
+
+    def cluster(self, distance_matrix: np.ndarray,
+                normalization_length: Optional[int] = None) -> Tuple[List[List[int]], List[int], Dict]:
         """
         Perform gap-optimized hierarchical clustering.
-        
+
         Args:
             distance_matrix: Pairwise distance matrix (n x n numpy array)
-        
+            normalization_length: Median sequence length the distance matrix was
+                normalized by (used to derive tie_break_epsilon="auto"; optional)
+
         Returns:
             Tuple of (clusters, singletons, gap_history) where:
             - clusters is List[List[int]] of cluster indices
             - singletons is List[int] of singleton indices
             - gap_history is Dict containing optimization history
         """
+        self._resolved_tie_break_epsilon = self._resolve_tie_break_epsilon(normalization_length)
         n = len(distance_matrix)
 
         # Initialize each sequence as its own cluster
@@ -804,7 +867,7 @@ class GapOptimizedClustering:
                 max_workers=num_threads,
                 initializer=_init_worker,
                 initargs=(cache.distance_matrix, self.min_split, self.max_lump, self.target_percentile,
-                         self.gap_method, self.alpha)
+                         self.gap_method, self.alpha, self._resolved_tie_break_epsilon)
             )
         
         try:
@@ -1088,13 +1151,14 @@ class GapOptimizedClustering:
                         gap = gap_calculator.calculate_incremental_gap(
                             clusters, i, j, cache
                         )
-                        
-                        # Update best if this gap is better
-                        if gap > best_gap:
+
+                        # Update best if this candidate ranks higher
+                        if (_merge_candidate_key(gap, merge_distance, self._resolved_tie_break_epsilon) >
+                                _merge_candidate_key(best_gap, best_merge_distance, self._resolved_tie_break_epsilon)):
                             best_gap = gap
                             best_merge_i, best_merge_j = i, j
                             best_merge_distance = merge_distance
-                            
+
                     except Exception as e:
                         self.logger.debug(f"Gap calculation failed for merge ({i},{j}): {e}")
 
@@ -1155,7 +1219,8 @@ class GapOptimizedClustering:
             try:
                 worker_gap, worker_i, worker_j, worker_distance, processed_count = future.result()
                 total_processed += processed_count
-                if worker_gap > best_gap:
+                if (_merge_candidate_key(worker_gap, worker_distance, self._resolved_tie_break_epsilon) >
+                        _merge_candidate_key(best_gap, best_merge_distance, self._resolved_tie_break_epsilon)):
                     best_gap = worker_gap
                     best_merge_i, best_merge_j = worker_i, worker_j
                     best_merge_distance = worker_distance

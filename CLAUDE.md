@@ -75,16 +75,36 @@ cluster the full-coverage set, then post-assign set-asides by identity margin
 down-weight low-span sequences during merge path formation and post-assign them.
 
 ### Gap-Model Sensitivity for Mixed-Span Inputs
-The linear-gap SPOA settings (`-g -1 -e -1`, chosen to reduce ambiguous alignment
-columns) shift identities for clusters mixing full-ITS and ITS2-only members,
-relative to SPOA's default affine penalties: up to ~0.09 identity through the full
-pipeline on the Balsamia CA01 trio (raw `score_alignment` without indel
-normalization swings up to ~0.45, in curation work that needed
-affine gaps for such clusters). Clean exact-subsequence pairs are immune; the
-distortion needs a third sequence pulling the POA graph. Characterization tests
-pin current behavior: `tests/test_utils.py::TestMixedSpanDistances` with fixture
+The SPOA gap model shifts identities for clusters mixing full-ITS and ITS2-only
+members: linear vs SPOA-default penalties differ by up to ~0.09 identity through
+the full pipeline on the Balsamia CA01 trio (raw `score_alignment` without indel
+normalization swings up to ~0.45). Clean exact-subsequence pairs are immune; the
+distortion needs a third sequence pulling the POA graph. Resolved 2026-08-21:
+`run_spoa_msa` uses SPOA default (convex) penalties — a gap-scoring benchmark of
+that date showed identical partitions on every
+labeled set vs linear, with better per-pair fidelity. Characterization tests pin
+current behavior: `tests/test_utils.py::TestMixedSpanDistances` with fixture
 `tests/test_data/balsamia_ca01_v0617.fasta`. If MSA gap parameters change,
 re-validate against mixed-span clusters.
+
+### Knife-Edge Merge Ties (kat/oly probe)
+On the Russula katarinae/olympiana fixture
+(`tests/test_data/russula_kat_oly_191.fasta`) at hp=6 with SPOA-default gaps —
+the shipped defaults — the gap-greedy merge path lumps 5 clearly-katarinae
+records into olympiana via a knife-edge record (MushroomObserver_111441).
+Diagnosis (2026-08-21): the impure vs pure assignment is a 0.0002 tie in the
+local-gap objective (1.1215 vs 1.1213) — below metric noise, so gap-model/hp
+perturbations flip it (nonmonotone in hp). The greedy prefers absorbing the
+5-block into the 150-member cluster by that hair (percentile dilution: 750 new
+intra pairs vanish among 12k, while the 25-member katarinae cluster would
+visibly widen). A strictly better partition (knife-edge as singleton, 1.1308)
+is unreachable: Phase 1 necessarily merges the knife-edge with its
+0.0014-distance neighbors, and agglomerative paths cannot unmerge.
+Mitigation: `tie_break_epsilon` on `GapOptimizedClustering` ranks near-tied
+candidate merges by smaller merge distance. Defaults to "auto" =
+1/(2*normalization_length), half the distance-lattice quantum, derived per run
+(per scope in refinement) — validated 2026-08-21: fixes kat/oly (ARI
+0.750→0.867, label-pure), byte-identical partitions on every other labeled set.
 
 ### Performance Considerations
 

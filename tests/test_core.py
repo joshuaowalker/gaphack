@@ -836,3 +836,127 @@ class TestMaxLumpEnforcement:
         assert len(clusters) == 1
         assert set(clusters[0]) == set(range(n))
         assert singletons == []
+
+
+class TestMergeTieBreaking:
+    """Tests for tie_break_epsilon: distance-aware ranking of near-tied merges.
+
+    Background (kat/oly probe, 2026-08-21): candidate merges whose gap scores
+    differ by less than metric noise can steer a small cluster into a large
+    distant cluster (percentile dilution) instead of its actual neighbor. With
+    tie_break_epsilon > 0, gaps are quantized into epsilon buckets and ties
+    resolve by smaller merge distance.
+    """
+
+    def test_key_semantics(self):
+        from gaphack.core import _merge_candidate_key
+
+        # epsilon off: pure gap comparison, distance ignored
+        assert _merge_candidate_key(1.0, 0.5, 0.0) > _merge_candidate_key(0.9, 0.001, 0.0)
+        assert not (_merge_candidate_key(1.0, 0.5, 0.0) > _merge_candidate_key(1.0, 0.001, 0.0))
+
+        # epsilon on: same bucket -> smaller distance wins
+        assert _merge_candidate_key(1.0001, 0.012, 0.001) < _merge_candidate_key(1.0002, 0.003, 0.001)
+        assert _merge_candidate_key(1.0002, 0.003, 0.001) > _merge_candidate_key(1.0009, 0.012, 0.001)
+        # different bucket -> larger gap wins regardless of distance
+        assert _merge_candidate_key(1.002, 0.012, 0.001) > _merge_candidate_key(1.0002, 0.003, 0.001)
+
+        # -inf sentinel loses to any finite candidate
+        assert _merge_candidate_key(-1e9, 0.02, 0.001) > _merge_candidate_key(float('-inf'), -1.0, 0.001)
+
+    def test_epsilon_zero_matches_default_behavior(self):
+        """tie_break_epsilon=0 must reproduce the default path exactly."""
+        rng = np.random.default_rng(7)
+        n = 24
+        m = rng.uniform(0.001, 0.03, size=(n, n))
+        m = (m + m.T) / 2
+        np.fill_diagonal(m, 0.0)
+
+        base = GapOptimizedClustering(num_threads=0, show_progress=False)
+        eps0 = GapOptimizedClustering(num_threads=0, show_progress=False, tie_break_epsilon=0.0)
+        c1, s1, _ = base.cluster(m.copy())
+        c2, s2, _ = eps0.cluster(m.copy())
+        assert sorted(map(sorted, c1)) == sorted(map(sorted, c2))
+        assert sorted(s1) == sorted(s2)
+
+    def test_clear_cut_case_unaffected(self):
+        """Well-separated clusters cluster identically with tie-breaking on."""
+        distance_matrix = np.array([
+            [0.00, 0.01, 0.10, 0.11],
+            [0.01, 0.00, 0.12, 0.13],
+            [0.10, 0.12, 0.00, 0.01],
+            [0.11, 0.13, 0.01, 0.00],
+        ])
+        clustering = GapOptimizedClustering(num_threads=0, show_progress=False,
+                                            tie_break_epsilon=0.001)
+        clusters, singletons, metrics = clustering.cluster(distance_matrix)
+        cluster_sets = [set(c) for c in clusters]
+        assert {0, 1} in cluster_sets
+        assert {2, 3} in cluster_sets
+
+    @pytest.mark.slow
+    def test_kat_oly_knife_edge(self):
+        """Real-data knife edge: tie-breaking keeps katarinae out of olympiana.
+
+        Under default settings the gap-greedy path lumps 5 clearly-katarinae
+        records into the 150-member olympiana cluster via a knife-edge record
+        (impure vs pure differ by 0.0002 in the objective). With
+        tie_break_epsilon=0.001 the partition is label-pure.
+        """
+        import re
+        import shutil
+        from pathlib import Path
+        from gaphack.utils import load_sequences_from_fasta, calculate_distance_matrix
+
+        if shutil.which('spoa') is None:
+            pytest.skip("spoa binary not available")
+        fixture = Path("tests/test_data/russula_kat_oly_191.fasta")
+        if not fixture.exists():
+            pytest.skip("kat/oly fixture not available")
+
+        sequences, headers, hm = load_sequences_from_fasta(str(fixture))
+        labels = [re.search(r'name="Russula (\w+)"', hm[h]).group(1) for h in headers]
+        dm = calculate_distance_matrix(sequences, show_progress=False)
+
+        clustering = GapOptimizedClustering(num_threads=0, show_progress=False,
+                                            tie_break_epsilon=0.001)
+        clusters, singletons, _ = clustering.cluster(dm)
+
+        for cluster in clusters:
+            species = {labels[x] for x in cluster}
+            assert len(species) == 1, f"label-impure cluster: {sorted(species)}"
+
+    def test_auto_epsilon_resolution(self):
+        """'auto' derives half the distance-lattice quantum from normalization length."""
+        c = GapOptimizedClustering(tie_break_epsilon="auto", num_threads=0, show_progress=False)
+        assert c._resolve_tie_break_epsilon(700) == pytest.approx(1.0 / 1400)
+        assert c._resolve_tie_break_epsilon(350) == pytest.approx(1.0 / 700)
+        # No normalization length available -> tie-breaking disabled
+        assert c._resolve_tie_break_epsilon(None) == 0.0
+        assert c._resolve_tie_break_epsilon(0) == 0.0
+
+        # Numeric values pass through regardless of normalization length
+        c_num = GapOptimizedClustering(tie_break_epsilon=0.001)
+        assert c_num._resolve_tie_break_epsilon(700) == 0.001
+        assert c_num._resolve_tie_break_epsilon(None) == 0.001
+
+        # Invalid values rejected at construction
+        with pytest.raises(ValueError):
+            GapOptimizedClustering(tie_break_epsilon=-0.5)
+        with pytest.raises(ValueError):
+            GapOptimizedClustering(tie_break_epsilon="bogus")
+
+    def test_auto_epsilon_without_length_matches_default(self):
+        """auto with no normalization length behaves exactly like eps=0."""
+        rng = np.random.default_rng(11)
+        n = 20
+        m = rng.uniform(0.001, 0.03, size=(n, n))
+        m = (m + m.T) / 2
+        np.fill_diagonal(m, 0.0)
+
+        base = GapOptimizedClustering(num_threads=0, show_progress=False)
+        auto = GapOptimizedClustering(num_threads=0, show_progress=False, tie_break_epsilon="auto")
+        c1, s1, _ = base.cluster(m.copy())
+        c2, s2, _ = auto.cluster(m.copy())
+        assert sorted(map(sorted, c1)) == sorted(map(sorted, c2))
+        assert sorted(s1) == sorted(s2)

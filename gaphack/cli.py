@@ -4,6 +4,7 @@ Command-line interface for gapHACk.
 
 import argparse
 import logging
+import numpy as np
 import json
 import sys
 from pathlib import Path
@@ -19,6 +20,13 @@ from .utils import (
     save_clusters_to_file,
     validate_sequences
 )
+
+
+def _tie_break_epsilon_type(value: str):
+    """Parse --tie-break-epsilon: a non-negative float or the string 'auto'."""
+    if value == 'auto':
+        return 'auto'
+    return float(value)
 
 
 def setup_logging(verbose: bool = False):
@@ -131,12 +139,25 @@ Examples:
     parser.add_argument(
         '--hp-normalize-min-length',
         type=int,
-        default=1,
+        default=6,
         metavar='N',
         help='Minimum homopolymer run length for normalization. '
              'HP runs shorter than N are counted as edits instead of being normalized away. '
-             'Default 1 normalizes all HP length differences. '
-             'Use 6 to preserve signal from short homopolymer differences.'
+             'Default 6 preserves signal from short homopolymer differences '
+             '(per-position HP error stays at the non-HP baseline through run length 5). '
+             'Use 1 to normalize all HP length differences.'
+    )
+    parser.add_argument(
+        '--tie-break-epsilon',
+        type=_tie_break_epsilon_type,
+        default='auto',
+        metavar='E',
+        help='Gap-score quantum for merge tie-breaking. Candidate merges whose gap '
+             'scores fall in the same epsilon-wide bucket are ranked by smaller merge '
+             'distance, resolving knife-edge near-ties in favor of merging clusters '
+             'that are actually close. Default "auto" derives epsilon as half the '
+             'distance-lattice quantum, 1/(2 x median sequence length). '
+             'Use 0.0 for the historical pure-gap behavior.'
     )
 
     # Additional options
@@ -232,7 +253,7 @@ Examples:
                 logging.error(f"Distance matrix file not found: {args.distance_matrix}")
                 sys.exit(1)
             logging.info(f"Loading distance matrix from {args.distance_matrix}")
-            import numpy as np
+
             distance_matrix = np.loadtxt(args.distance_matrix, delimiter=',')
             headers = None  # Headers would need to be loaded separately
             logging.info(f"Loaded {len(distance_matrix)} x {len(distance_matrix)} distance matrix")
@@ -355,9 +376,17 @@ Examples:
                 num_threads=args.threads,
                 gap_method=args.gap_method,
                 alpha=args.alpha,
+                tie_break_epsilon=args.tie_break_epsilon,
             )
 
-            clusters, singletons, metrics = clustering.cluster(distance_matrix)
+            # Normalization length (median input length) lets tie_break_epsilon="auto"
+            # derive the distance-lattice quantum; unavailable for precomputed matrices
+            normalization_length = None
+            if not args.distance_matrix and sequences:
+                normalization_length = int(np.median([len(s) for s in sequences]))
+
+            clusters, singletons, metrics = clustering.cluster(
+                distance_matrix, normalization_length=normalization_length)
         
         # Results are already reported by core module, no need to repeat
         
@@ -387,7 +416,7 @@ Examples:
         if args.export_metrics:
             logging.info(f"Exporting metrics to {args.export_metrics}")
             # Convert numpy types to Python types for JSON serialization
-            import numpy as np
+
             
             def convert_to_json_serializable(obj):
                 if isinstance(obj, np.ndarray):
