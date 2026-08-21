@@ -167,14 +167,15 @@ class TestGapCalculator:
         distance_matrix = np.array([[0.0, 0.1], [0.1, 0.0]])
         cache = DistanceCache(distance_matrix)
 
-        # Empty clusters should return 0.0
+        # Empty clusters have no measurable inter-cluster distances, so linkage
+        # distance is infinite (keep split), matching Phase 1 behavior
         empty_cluster1 = set()
         empty_cluster2 = set()
 
         distance = self.gap_calculator.calculate_percentile_cluster_distance(
             empty_cluster1, empty_cluster2, cache
         )
-        assert distance == 0.0
+        assert distance == float('inf')
 
     def test_single_element_clusters_percentile_distance(self):
         """Test percentile distance calculation with single-element clusters."""
@@ -207,18 +208,18 @@ class TestGapCalculator:
         cache = DistanceCache(distance_matrix)
 
         # Test with clusters that will produce specific distance sets
-        cluster1 = {0, 1}  # intra-distances: [0.1]
-        cluster2 = {2, 3}  # intra-distances: [0.6]
-        # inter-distances: [0.2, 0.3, 0.4, 0.5]
-        # Combined sorted: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]
+        cluster1 = {0, 1}
+        cluster2 = {2, 3}
+        # inter-distances (between clusters only): [0.2, 0.3, 0.4, 0.5]
 
         distance = self.gap_calculator.calculate_percentile_cluster_distance(
             cluster1, cluster2, cache
         )
 
-        # 95th percentile of 6 values (index 5.7 → index 5) should be 0.6
-        expected_95th_percentile = 0.6
-        assert distance == expected_95th_percentile
+        # 95th percentile of 4 inter values: index = 3 * 0.95 = 2.85
+        # -> 0.4 + 0.85 * (0.5 - 0.4) = 0.485
+        expected_95th_percentile = 0.485
+        assert abs(distance - expected_95th_percentile) < 1e-10
 
     def test_percentile_boundary_conditions(self):
         """Test percentile calculation at boundary conditions."""
@@ -461,32 +462,20 @@ class TestIncrementalGapCalculation:
         self.gap_calculator = GapCalculator(target_percentile=95)
 
     def test_incremental_vs_full_calculation_consistency(self):
-        """Test that incremental calculation matches full recalculation."""
+        """Test that linkage distance matches a direct inter-distance percentile calculation."""
         cluster1 = {0, 1}
         cluster2 = {2, 3}
 
-        # Calculate using incremental method
-        incremental_distance = self.gap_calculator.calculate_percentile_cluster_distance(
+        linkage_distance = self.gap_calculator.calculate_percentile_cluster_distance(
             cluster1, cluster2, self.cache
         )
 
-        # Calculate using direct index-based approach (matching incremental method)
-        intra1 = self.cache.get_intra_distances(cluster1)
-        intra2 = self.cache.get_intra_distances(cluster2)
-        inter = self.cache.get_inter_distances(cluster1, cluster2)
-
-        all_distances = sorted(list(intra1) + list(intra2) + list(inter))
-
-        # Use the same index calculation as the incremental method
-        total_distances = len(all_distances)
-        percentile_idx = int(total_distances * (95 / 100.0))
-        if percentile_idx >= total_distances:
-            percentile_idx = total_distances - 1
-
-        full_distance = all_distances[percentile_idx]
+        # Linkage uses only the distances between the two clusters
+        inter = sorted(self.cache.get_inter_distances(cluster1, cluster2))
+        full_distance = float(np.percentile(inter, 95))
 
         # Should be identical (within floating point precision)
-        assert abs(incremental_distance - full_distance) < 1e-10
+        assert abs(linkage_distance - full_distance) < 1e-10
 
     def test_incremental_calculation_edge_cases(self):
         """Test incremental calculation with edge cases."""
@@ -502,26 +491,19 @@ class TestIncrementalGapCalculation:
         assert distance == 0.01
 
     def test_percentile_index_calculation_accuracy(self):
-        """Test that percentile index calculation handles edge cases correctly."""
-        # Test with known distance counts
-        cluster1 = {0, 1, 2}  # 3 intra-distances: (0,1), (0,2), (1,2)
-        cluster2 = {3}        # 0 intra-distances
+        """Test that percentile calculation handles edge cases correctly."""
+        cluster1 = {0, 1, 2}
+        cluster2 = {3}
         # 3 inter-distances: (0,3), (1,3), (2,3)
-        # Total: 6 distances
 
         distance = self.gap_calculator.calculate_percentile_cluster_distance(
             cluster1, cluster2, self.cache
         )
 
-        # Get all distances and manually calculate 95th percentile
-        intra1 = list(self.cache.get_intra_distances(cluster1))
-        inter = list(self.cache.get_inter_distances(cluster1, cluster2))
-        all_distances = sorted(intra1 + inter)
+        inter = sorted(self.cache.get_inter_distances(cluster1, cluster2))
+        expected = float(np.percentile(inter, 95))
 
-        # 95th percentile of 6 items: index = int(6 * 0.95) = 5, so all_distances[5]
-        expected = all_distances[5] if len(all_distances) > 5 else all_distances[-1]
-
-        assert distance == expected
+        assert abs(distance - expected) < 1e-10
 
 
 class TestPersistentWorker:
@@ -763,3 +745,94 @@ class TestMultiprocessingIntegration:
         except (ValueError, np.linalg.LinAlgError):
             # If it fails, that's also acceptable for invalid input
             pass
+
+class TestMaxLumpEnforcement:
+    """Regression tests for the max_lump merge gate and best-config selection.
+
+    Covers two failure modes found on real curation data (ca04 case):
+    1. The Phase 2 merge gate pooled intra-cluster distances into its percentile,
+       so a large cluster could absorb a small distant one (the inter distances
+       being a tiny fraction of the pooled list) and the run degenerated to a
+       single full-lump cluster whose undefined gap (0.0) beat every real partition.
+    2. The configuration entering Phase 2 was never seeded into best-config
+       tracking, so a correct partition could be lost to the merge path.
+    """
+
+    def _make_core_plus_pair_matrix(self):
+        """40 tight core sequences plus a distant 2-sequence pair.
+
+        With pooled percentile linkage the 80 inter distances are only ~9% of
+        the merged distance list, so p90/p95 land inside the tiny core distances
+        and the max_lump gate never fires. Inter-only linkage sees 0.04 > 0.02.
+        """
+        n = 42
+        matrix = np.full((n, n), 0.04)
+        np.fill_diagonal(matrix, 0.0)
+        for i in range(40):
+            for j in range(40):
+                if i != j:
+                    matrix[i, j] = 0.002
+        matrix[40, 41] = matrix[41, 40] = 0.001
+        return matrix
+
+    def test_asymmetric_swallow_blocked(self):
+        """A large cluster must not absorb a small cluster beyond max_lump."""
+        matrix = self._make_core_plus_pair_matrix()
+
+        for gap_method in ['local', 'global']:
+            clustering = GapOptimizedClustering(
+                num_threads=0, show_progress=False, gap_method=gap_method
+            )
+            clusters, singletons, metrics = clustering.cluster(matrix)
+
+            cluster_sets = [set(c) for c in clusters]
+            assert set(range(40)) in cluster_sets, f"core cluster lost ({gap_method})"
+            assert {40, 41} in cluster_sets, f"distant pair was swallowed ({gap_method})"
+            assert metrics['best_config']['gap_size'] > 0
+
+    def test_linkage_distance_uses_inter_distances_only(self):
+        """Merge gate linkage must reflect between-cluster distances, not pooled ones."""
+        from gaphack.core import LocalGapCalculator
+
+        matrix = self._make_core_plus_pair_matrix()
+        cache = DistanceCache(matrix)
+        core = set(range(40))
+        pair = {40, 41}
+
+        for calculator in [GapCalculator(target_percentile=95),
+                           LocalGapCalculator(alpha=0.0, max_lump=0.02)]:
+            distance = calculator.calculate_percentile_cluster_distance(core, pair, cache)
+            assert abs(distance - 0.04) < 1e-10, \
+                f"{type(calculator).__name__} linkage {distance} should equal inter distance 0.04"
+
+    def test_initial_phase2_config_is_tracked(self):
+        """Two clean species within max_lump: the pre-merge partition must win."""
+        n = 10
+        matrix = np.full((n, n), 0.015)
+        np.fill_diagonal(matrix, 0.0)
+        for group in (range(0, 5), range(5, 10)):
+            for i in group:
+                for j in group:
+                    if i != j:
+                        matrix[i, j] = 0.001
+
+        clustering = GapOptimizedClustering(num_threads=0, show_progress=False)
+        clusters, singletons, metrics = clustering.cluster(matrix)
+
+        cluster_sets = [set(c) for c in clusters]
+        assert {0, 1, 2, 3, 4} in cluster_sets
+        assert {5, 6, 7, 8, 9} in cluster_sets
+        assert metrics['best_config']['gap_size'] > 0
+
+    def test_single_species_still_lumps(self):
+        """A tight single species (all distances below min_split) still fully lumps."""
+        n = 8
+        matrix = np.full((n, n), 0.003)
+        np.fill_diagonal(matrix, 0.0)
+
+        clustering = GapOptimizedClustering(num_threads=0, show_progress=False)
+        clusters, singletons, metrics = clustering.cluster(matrix)
+
+        assert len(clusters) == 1
+        assert set(clusters[0]) == set(range(n))
+        assert singletons == []

@@ -380,3 +380,50 @@ class TestMSADistanceMinimumOverlap:
         # Test without provided lengths (should pass)
         distance_without_lengths = compute_msa_distance(seq1_aligned, seq2_aligned)
         assert not np.isnan(distance_without_lengths), "Should pass when calculated as 4bp original (4bp >= 2bp threshold)"
+
+class TestMixedSpanDistances:
+    """Characterization tests for mixed-span (full-ITS + ITS2-only) distance behavior.
+
+    Fixture: Balsamia sp. 'CA01' trio from a 2026-06 curation corpus — a 268bp
+    ITS2-only read, a 1047bp full-ITS, and a 901bp member. With three mixed-span
+    sequences in one POA graph, the SPOA gap model materially shifts identities:
+    with adjusted-identity scoring on top, the linear-gap settings differ from
+    SPOA's default affine penalties by up to ~0.09 identity on this trio (raw
+    score_alignment without indel normalization shows swings up to ~0.45). These
+    tests pin the current pipeline's values so any change to MSA gap parameters
+    surfaces as a diff here and gets re-validated against mixed-span data.
+
+    Note: the 901bp member is plausibly genuinely divergent from the other two;
+    the pinned values are characterization, not biological truth.
+    """
+
+    @pytest.fixture
+    def balsamia_matrix(self):
+        import shutil
+        if shutil.which('spoa') is None:
+            pytest.skip("spoa binary not available")
+        fixture = Path("tests/test_data/balsamia_ca01_v0617.fasta")
+        if not fixture.exists():
+            pytest.skip("Balsamia mixed-span fixture not available")
+        sequences, headers, _ = load_sequences_from_fasta(str(fixture))
+        assert [len(s) for s in sequences] == [268, 1047, 901]
+        return calculate_distance_matrix(sequences, show_progress=False)
+
+    def test_exact_subsequence_pair_scores_zero(self, balsamia_matrix):
+        """The 268bp ITS2-only read is an exact-span match of the 1047bp full-ITS.
+
+        Clean subsequence pairs are immune to the gap-model choice; this must
+        hold under any MSA parameterization.
+        """
+        assert balsamia_matrix[0, 1] == pytest.approx(0.0, abs=1e-6)
+
+    def test_mixed_span_distances_are_stable(self, balsamia_matrix):
+        """Pin current mixed-span distances (linear-gap SPOA + adjusted identity).
+
+        If a change to run_spoa_msa parameters moves these, re-validate against
+        mixed-span clusters before accepting: under SPOA's default affine
+        penalties this trio scores 0.042 / 0.266 instead. Wide tolerances allow
+        for spoa version drift but not a gap-model change.
+        """
+        assert balsamia_matrix[0, 2] == pytest.approx(0.0977, abs=0.02)
+        assert balsamia_matrix[1, 2] == pytest.approx(0.3563, abs=0.04)
