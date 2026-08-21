@@ -209,19 +209,17 @@ def run_spoa_msa(sequences: List[str]) -> Optional[List[str]]:
             SeqIO.write(seq_records, temp_input, "fasta")
             temp_input.flush()
 
-            # Local alignment with linear gap scoring.
+            # Local alignment with SPOA default (convex) gap penalties.
             # Local (-l 0) because input sequences may have ragged edges from
             # different primers or mixed loci (e.g., ITS2 vs full ITS).
-            # Linear gaps (-g == -e) reduce ambiguous alignment columns vs
-            # SPOA's default affine gap penalties.
+            # Default penalties (m5 n-4 g-8 e-6 q-10 c-4), as in the tools this is
+            # used with; the 2026-08-21 gap-scoring benchmark
+            # showed identical partitions vs linear on every labeled set with
+            # 2-4x better per-pair fidelity in the decision zone.
             result = subprocess.run(
                 ['spoa', temp_input.name,
                  '-r', '2',   # FASTA alignment output
                  '-l', '0',   # local alignment (Smith-Waterman)
-                 '-m', '1',   # match score
-                 '-n', '-1',  # mismatch penalty
-                 '-g', '-1',  # gap open penalty (linear)
-                 '-e', '-1',  # gap extend penalty (linear)
                  ],
                 capture_output=True,
                 text=True,
@@ -482,7 +480,7 @@ def filter_msa_positions(seq1_aligned: str, seq2_aligned: str) -> Tuple[str, str
 _mismatch_counters: Dict[int, Callable[[str, str], int]] = {}
 
 
-def _get_mismatch_counter(hp_normalize_min_length: int = 1) -> Callable[[str, str], int]:
+def _get_mismatch_counter(hp_normalize_min_length: int) -> Callable[[str, str], int]:
     """Return a function (seq1_clean, seq2_clean) -> adjusted mismatch count.
 
     Uses the standardized MycoBLAST-style adjustment parameters:
@@ -601,7 +599,7 @@ def compute_msa_distance_detailed(seq1_aligned: str, seq2_aligned: str,
                                    original_len1: Optional[int] = None,
                                    original_len2: Optional[int] = None,
                                    normalization_length: Optional[int] = None,
-                                   hp_normalize_min_length: int = 1) -> MSADistanceResult:
+                                   hp_normalize_min_length: int = 6) -> MSADistanceResult:
     """Compute distance between two sequences from an MSA, returning detailed results.
 
     Uses standardized MycoBLAST-style adjustment parameters to score a
@@ -710,7 +708,7 @@ def compute_msa_distance(seq1_aligned: str, seq2_aligned: str,
                          original_len1: Optional[int] = None,
                          original_len2: Optional[int] = None,
                          normalization_length: Optional[int] = None,
-                         hp_normalize_min_length: int = 1) -> float:
+                         hp_normalize_min_length: int = 6) -> float:
     """Compute distance between two sequences from an MSA.
 
     Uses standardized MycoBLAST-style adjustment parameters to score a
@@ -750,7 +748,7 @@ def compute_msa_distance(seq1_aligned: str, seq2_aligned: str,
 
 def calculate_distance_matrix(sequences: List[str],
                             show_progress: bool = True,
-                            hp_normalize_min_length: int = 1) -> np.ndarray:
+                            hp_normalize_min_length: int = 6) -> np.ndarray:
     """
     Calculate pairwise distance matrix for sequences using MSA-based scoring.
 

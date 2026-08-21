@@ -113,9 +113,14 @@ class TestMSACachedDistanceProvider:
         dist01 = provider.get_distance(0, 1)
         dist02 = provider.get_distance(0, 2)
         assert dist01 > 0
-        # dist02 is 0.0 due to homopolymer normalization: ATCGAATCG vs ATCGATCG
-        # The extra 'A' creates a homopolymer (AA) which is normalized to single A
-        assert dist02 == 0.0
+        # ATCGAATCG vs ATCGATCG differ by an AA vs A homopolymer run. Under the
+        # default hp_normalize_min_length=6, runs shorter than 6 count as edits,
+        # so this difference is signal, not noise
+        assert dist02 > 0
+
+        # With hp_normalize_min_length=1 the same difference is normalized away
+        provider_hp1 = MSACachedDistanceProvider(sequences, hp_normalize_min_length=1)
+        assert provider_hp1.get_distance(0, 2) == 0.0
 
     def test_larger_dataset(self):
         """Test with a larger dataset."""

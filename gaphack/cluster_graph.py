@@ -28,7 +28,7 @@ _knn_worker_sequence_to_clusters = None
 _knn_worker_sequence_lookup = None
 _knn_worker_k_neighbors = None
 _knn_worker_close_threshold = None
-_knn_worker_hp_normalize_min_length = 1
+_knn_worker_hp_normalize_min_length = 6
 
 
 def _init_knn_query_worker(unique_sequences: List[str],
@@ -36,7 +36,7 @@ def _init_knn_query_worker(unique_sequences: List[str],
                            sequence_lookup: Dict,
                            k_neighbors: int,
                            close_threshold: Optional[float],
-                           hp_normalize_min_length: int = 1) -> None:
+                           hp_normalize_min_length: int = 6) -> None:
     """Initialize worker with shared K-NN query data.
 
     Called once per worker process at startup to avoid repeated serialization.
@@ -54,7 +54,7 @@ def _init_knn_query_worker(unique_sequences: List[str],
 
 def _compute_medoid_worker(cluster_id: str, cluster_headers: List[str],
                           cluster_sequences: List[str], cluster_indices: List[int],
-                          hp_normalize_min_length: int = 1) -> Tuple[str, int]:
+                          hp_normalize_min_length: int = 6) -> Tuple[str, int]:
     """Worker function to compute medoid for a single cluster.
 
     Args:
@@ -227,7 +227,7 @@ class ClusterGraph:
                  cache_dir: Optional[Path] = None, search_method: str = "blast",
                  show_progress: bool = False, close_threshold: Optional[float] = None,
                  medoid_computation_cache: Optional[Dict[frozenset, int]] = None,
-                 hp_normalize_min_length: int = 1):
+                 hp_normalize_min_length: int = 6):
         """Initialize K-NN proximity graph.
 
         Args:
