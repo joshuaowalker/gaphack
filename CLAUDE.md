@@ -21,6 +21,17 @@ This file contains development notes and future considerations for the gapHACk p
 - **BLAST integration**: `blast_neighborhood.py`
 - **Neighborhood finding**: `neighborhood_finder.py`, `vsearch_neighborhood.py`
 
+### Input Contract
+- **Locus-trimmed sequences expected** (stack-wide contract adopted 2026-08-21):
+  all sequences are pyitsx-trimmed to full ITS (ITS1+5.8S+ITS2) once at intake,
+  with a pinned extractor version; no tool trims at comparison time. gapHACk is
+  span-agnostic in code, but SSU/LSU flanks dilute distances unevenly (a flanked
+  type record showed a 2x-inflated type distance in curation). Existing raw-pair
+  golden vectors stay valid as vectors; new vectors derived from corpus data
+  should use trimmed spans. Trimmed-span absolute identities run slightly lower
+  than flanked ones — irrelevant to gapHACk's relative-gap objective, but shifts
+  fixed-threshold layers downstream.
+
 ### Testing
 - **Comprehensive test suite** with integration, performance, and quality tests
 - **Real biological data**: 1,429 Russula sequences with ground truth
