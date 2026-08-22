@@ -85,6 +85,25 @@ cluster the full-coverage set, then post-assign set-asides by identity margin
 **Potential in-gapHACk fix (future work)**: coverage-aware clustering — exclude or
 down-weight low-span sequences during merge path formation and post-assign them.
 
+**Second bridge class — IUPAC-ambiguity bridges** (identified 2026-08-21, an
+Agaricus griseicephalus curation case): `handle_iupac_overlap=True` (passed in
+`utils.py` scoring params) forgives ambiguity codes that overlap the other base,
+so a consensus read with IUPAC codes at the discriminating positions between two
+taxa scores ~1.0 to both sides and can glue clusters through the merge trajectory
+(live case: two reads with 12-13 codes bridged taxa 10+ substitutions apart).
+The forgiveness is correct for member scoring — no defaults change. Curation-side
+rule: ambiguity-rich reads never anchor; cap ~2 codes. Historical note:
+gapHACk once exposed `--no-iupac-overlap` (commit bb09ebf, removed in 7396931 when
+adjustment params were hardcoded) — a knob on the same shared adjusted-identity
+behavior, not a separate correction rule.
+
+**Backlog options for ambiguity bridges** (parked, not scheduled):
+1. adjusted-identity marks ambiguity-forgiven positions ('=' in the scoring
+   format); a per-pair forgiven-count is cheap, and gapHACk could down-weight or
+   flag pairs whose identity rests on many '=' positions (the bridge signature).
+2. A diagnostics output listing members whose ambiguity-code count exceeds a
+   threshold, so downstream tools can spot potential bridges before clustering.
+
 ### Gap-Model Sensitivity for Mixed-Span Inputs
 The SPOA gap model shifts identities for clusters mixing full-ITS and ITS2-only
 members: linear vs SPOA-default penalties differ by up to ~0.09 identity through
