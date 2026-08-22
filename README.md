@@ -475,6 +475,10 @@ clusters, singletons, metrics = clustering.cluster(distance_matrix)
 print(f"Created {len(clusters)} clusters: {[len(c) for c in clusters]}")
 ```
 
+## Input Expectations
+
+gapHACk expects **locus-trimmed sequences** — for fungal ITS work, reads trimmed to the full ITS region (ITS1+5.8S+ITS2), e.g. via pyitsx/ITSx at intake. The algorithm itself is span-agnostic, but conserved SSU/LSU flanks left on some sequences dilute distances unevenly (flank match inflates identity for flanked pairs relative to trimmed ones), which distorts comparisons within a dataset. Trim once at intake with a pinned extractor version rather than at comparison time. Low-coverage fragments should also be excluded (see Known Limitation on bridge sequences above).
+
 ## Distance Calculation
 
 gapHACk uses the `adjusted-identity` package with standardized MycoBLAST-style adjustment parameters:
