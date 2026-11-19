@@ -804,3 +804,45 @@ class TestClusterGraphIntegration:
         for cluster_id, neighbors in graph.knn_graph.items():
             for neighbor_id, distance in neighbors:
                 assert neighbor_id != "cluster_3"
+
+class TestMedoidIsOrderIndependent:
+    """A medoid depends only on a cluster's membership, never on the order its members are
+    listed in. SPOA's alignment depends on input order and ties go to the first member, so
+    without a canonical order the same members could get different medoids, and a medoid
+    cached by membership would depend on which order was seen first."""
+
+    @staticmethod
+    def _russula():
+        import random
+        from pathlib import Path
+        from Bio import SeqIO
+        records = list(SeqIO.parse(Path(__file__).parent / "test_data" / "russula_300.fasta", "fasta"))
+        headers = [r.id for r in records]
+        sequences = [str(r.seq).upper() for r in records]
+        # Nine sequences of one species whose medoid varied with member order before the fix
+        members = [r.id for r in records if "'IN102'" in r.description]
+        assert len(members) == 9
+        orders = [members, list(reversed(members))] + [
+            random.Random(seed).sample(members, len(members)) for seed in range(6)]
+        return headers, sequences, orders
+
+    def test_member_order_does_not_change_the_medoid(self):
+        headers, sequences, orders = self._russula()
+        medoids = set()
+        for order in orders:
+            with patch('gaphack.cluster_graph.BlastNeighborhoodFinder'):
+                graph = ClusterGraph(clusters={"c": order}, sequences=sequences, headers=headers,
+                                     show_progress=False)
+            medoids.add(graph.medoid_cache["c"])
+        assert len(medoids) == 1
+
+    def test_parallel_medoids_do_not_depend_on_member_order(self):
+        # 20+ uncached clusters take the process-pool path; give each a different ordering
+        # of the same members
+        headers, sequences, orders = self._russula()
+        clusters = {f"c{i}": orders[i % len(orders)][i // len(orders):] + orders[i % len(orders)][:i // len(orders)]
+                    for i in range(24)}
+        with patch('gaphack.cluster_graph.BlastNeighborhoodFinder'):
+            graph = ClusterGraph(clusters=clusters, sequences=sequences, headers=headers,
+                                 show_progress=False)
+        assert len(set(graph.medoid_cache.values())) == 1
