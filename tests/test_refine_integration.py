@@ -98,9 +98,11 @@ class TestRefinementConvergence:
         # Every sequence is still in exactly one cluster
         assert sorted(h for members in refined.values() for h in members) == sorted(headers)
 
+        # The clustering this dataset settles on with the default scoring (hp_normalize_min_length=6,
+        # SPOA default gaps; 0.7.x defaults gave [65, 20, 3, 1, 1, 1]).
+        assert sorted((len(m) for m in refined.values()), reverse=True) == [64, 19, 2, 1, 1, 1, 1, 1, 1]
         # For some label orders (they vary with PYTHONHASHSEED) sklearn's AMI of two identical
         # partitions is 1.0000000000000002; the loop used to miss that and run all 10 iterations.
-        assert sorted((len(m) for m in refined.values()), reverse=True) == [65, 20, 3, 1, 1, 1]
         assert info.summary_stats["convergence_reason"] == "ami_convergence"
         assert info.summary_stats["iterations"] < config.max_iterations
 
