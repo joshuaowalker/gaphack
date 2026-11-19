@@ -48,6 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When the best configuration is a single cluster (whose gap is undefined and
   reported as 0.0), gaphack now logs an explicit "no multi-cluster partition
   achieved a positive gap" verdict instead of reporting it silently.
+- **Requires adjusted-identity 0.2.11 or later**, whose scorer is several times faster
+  (286 → 55 µs per aligned pair at hp=1, 347 → 113 µs at hp=6, on fungal ITS rows) with
+  identical results: 0 differences from 0.2.10 on 194,276 aligned pairs at both thresholds.
 
 ### Added
 - `tie_break_epsilon` parameter on `GapOptimizedClustering`, exposed as
