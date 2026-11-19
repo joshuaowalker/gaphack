@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **A cluster's medoid could depend on the order of its members**: medoids were computed
+  from the members in whatever order they were listed, and SPOA's alignment (and ties in
+  total distance) depend on that order. On a 300-sequence Russula test set, 12 of 20
+  species groups got different medoids under different member orders. Since 0.7.1, medoids
+  are reused across refinement iterations by membership, so whichever order came first
+  stuck. Medoids are now always computed from the members in input order, so a medoid
+  depends only on which sequences are in the cluster.
+
 ## [0.7.2] - 2026-11-19
 
 **Results can change:** the target-mode fix below can make the cluster that `gaphack --target`

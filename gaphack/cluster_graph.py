@@ -269,6 +269,17 @@ class ClusterGraph:
         else:
             logger.info(f"Initialized {search_method.upper()} K-NN ProximityGraph with {len(clusters)} clusters, K={k_neighbors}")
 
+    def _members_in_input_order(self, cluster_headers: List[str]) -> Tuple[List[str], List[int]]:
+        """A cluster's members sorted by input position, with their global indices.
+
+        SPOA's alignment depends on the order sequences are given, and ties in total
+        distance go to the first member, so medoids are always computed from this canonical
+        order: a medoid is then a function of the cluster's membership alone, which is what
+        medoid_computation_cache is keyed by.
+        """
+        indices = sorted(self.headers.index(h) for h in cluster_headers)
+        return [self.headers[i] for i in indices], indices
+
     def _compute_all_medoids(self) -> None:
         """Compute medoids for all clusters and cache them."""
         logger.debug(f"Computing medoids for {len(self.clusters)} clusters")
@@ -307,11 +318,12 @@ class ClusterGraph:
                 # Submit only uncached clusters with pre-looked-up sequences
                 futures = []
                 for cluster_id, cluster_headers in uncached_clusters:
-                    # Look up sequences and indices in main thread (cheap operation)
-                    cluster_indices = [self.headers.index(h) for h in cluster_headers]
+                    # Look up sequences and indices in main thread (cheap operation),
+                    # in the canonical (input) order
+                    ordered_headers, cluster_indices = self._members_in_input_order(cluster_headers)
                     cluster_sequences = [self.sequences[idx] for idx in cluster_indices]
 
-                    future = executor.submit(_compute_medoid_worker, cluster_id, cluster_headers,
+                    future = executor.submit(_compute_medoid_worker, cluster_id, ordered_headers,
                                            cluster_sequences, cluster_indices)
                     futures.append(future)
 
@@ -359,7 +371,8 @@ class ClusterGraph:
         if cache_key in self.medoid_computation_cache:
             return self.medoid_computation_cache[cache_key]
 
-        cluster_indices = [self.headers.index(h) for h in cluster_headers]
+        # Canonical (input) order, so the medoid depends only on membership
+        cluster_headers, cluster_indices = self._members_in_input_order(cluster_headers)
 
         # For clusters with multiple sequences, use MSA-based distance calculation
         # This provides more consistent distances by aligning all sequences together
