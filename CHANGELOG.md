@@ -7,7 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.8.0] - Unreleased
 
+### Changed
+- **gaphack-refine clusters each scope in a single process**: refinement used to start a new
+  process pool for every scope, and on macOS each worker re-imports numpy and gaphack. Scopes
+  are small (a median of 9 sequences on a 4,610-sequence Russula set), so start-up dominated:
+  refinement of that set took 1,782 s with the pool and 195 s without, with identical
+  results.
+
 ### Fixed
+- **gaphack-refine reported convergence on the last allowed iteration as hitting the
+  iteration limit**: a run that converged exactly on iteration `--max-iterations` logged a
+  "without convergence" warning and returned `convergence_reason: iteration_limit`. It now
+  returns `ami_convergence`.
 - **A cluster's medoid could depend on the order of its members**: medoids were computed
   from the members in whatever order they were listed, and SPOA's alignment (and ties in
   total distance) depend on that order. On a 300-sequence Russula test set, 12 of 20

@@ -798,7 +798,10 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
     else:
         quiet_logger = logger
 
-    # Apply full gapHACk clustering
+    # Apply full gapHACk clustering. Scopes are small (at most max_full_gaphack_size, typically
+    # tens of sequences), so a process pool per scope costs far more than it saves: each
+    # worker re-imports numpy and gaphack under macOS spawn (~0.8 s per scope, vs ~1 ms of
+    # clustering for 10 sequences and 0.5 s for 100). Single-process gives identical results.
     clusterer = GapOptimizedClustering(
         min_split=min_split,
         max_lump=max_lump,
@@ -807,7 +810,8 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
         logger=quiet_logger,
         gap_method=gap_method,
         alpha=alpha,
-        tie_break_epsilon=tie_break_epsilon
+        tie_break_epsilon=tie_break_epsilon,
+        single_process=True
     )
 
     # Get clustering result with metadata; the scope provider's normalization
@@ -1055,6 +1059,8 @@ def iterative_refinement(
     # rebuilt every iteration, but most clusters are unchanged from one iteration to the
     # next (all of them in the final, confirming iteration), so their medoids are reused.
     medoid_computation_cache: Dict[frozenset, int] = {}
+
+    converged = False
 
     while global_iteration < max_iterations:
         iteration_start = time.time()
@@ -1460,11 +1466,13 @@ def iterative_refinement(
         if iteration_ami == 1.0:
             logger.info(f"Convergence achieved at iteration {global_iteration} (AMI = 1.0)")
             tracking_info.summary_stats = {'convergence_reason': 'ami_convergence'}
+            converged = True
             break
 
         current_clusters = next_clusters
 
-    if global_iteration >= max_iterations:
+    # Converging on the last allowed iteration is still convergence
+    if not converged and global_iteration >= max_iterations:
         logger.warning(f"Reached iteration limit ({max_iterations}) without convergence")
         tracking_info.summary_stats = {'convergence_reason': 'iteration_limit'}
 
