@@ -111,3 +111,29 @@ class TestRefinementConvergence:
         medoid_caches = [call.kwargs["medoid_computation_cache"] for call in graph_spy.call_args_list]
         assert all(cache is medoid_caches[0] for cache in medoid_caches)
         assert len(medoid_caches[0]) > 0
+
+    def test_convergence_on_last_allowed_iteration_is_reported(self):
+        """Converging on iteration max_iterations used to be reported as iteration_limit."""
+        from gaphack.cluster_refinement import RefinementConfig, refine_clusters
+        from gaphack.utils import load_sequences_from_fasta
+
+        fasta = Path(__file__).parent.parent / "examples" / "data" / "collybia_nuda_test.fasta"
+        sequences, headers, _ = load_sequences_from_fasta(str(fasta))
+        half = len(headers) // 2
+        start = {"start_a": headers[:half], "start_b": headers[half:]}
+
+        def run(max_iterations):
+            return refine_clusters(
+                all_clusters=start, sequences=sequences, headers=headers,
+                min_split=0.005, max_lump=0.02, target_percentile=95,
+                config=RefinementConfig(close_threshold=0.02, max_iterations=max_iterations),
+            )
+
+        free, free_info = run(10)
+        needed = free_info.summary_stats["iterations"]
+        assert free_info.summary_stats["convergence_reason"] == "ami_convergence"
+
+        capped, capped_info = run(needed)
+        assert capped_info.summary_stats["iterations"] == needed
+        assert capped_info.summary_stats["convergence_reason"] == "ami_convergence"
+        assert sorted(map(sorted, capped.values())) == sorted(map(sorted, free.values()))
