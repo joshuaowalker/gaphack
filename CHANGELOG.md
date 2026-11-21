@@ -8,6 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.8.0] - Unreleased
 
 ### Changed
+- **gaphack-refine uses context-free distances by default** (`--distance affine`): affine
+  pairwise alignments, computed on demand and kept in a sparse cache (`--distance-cache`),
+  for scopes, medoids and the proximity graph. Results no longer depend on input order.
+  Needs vsearch. `--distance spoa` keeps the per-scope SPOA alignments.
+- **gaphack-refine now reaches a stable state** (`--accept hybrid:3`): after three
+  exploratory iterations, a scope's result is kept only if it raises the whole-set local
+  gap. Previously, runs on large sets could cycle until the iteration limit.
+- **gaphack-refine adds two final stages**: a split pass that keeps a split only when its
+  parts have a real P95 barcode gap (`--no-split-pass` to skip), and placement of singletons
+  into a clearly nearest cluster (`--no-placement` to skip).
+- `gaphack-refine --max-iterations` now defaults to 20 (was 10).
+- The previous algorithm is `--distance spoa --accept all --no-split-pass --no-placement`.
+  The `refine_clusters` library defaults are unchanged.
 - **gaphack-refine clusters each scope in a single process**: refinement used to start a new
   process pool for every scope, and on macOS each worker re-imports numpy and gaphack. Scopes
   are small (a median of 9 sequences on a 4,610-sequence Russula set), so start-up dominated:
