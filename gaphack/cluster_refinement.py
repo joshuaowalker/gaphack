@@ -1119,7 +1119,8 @@ def iterative_refinement(
             show_progress=True,
             close_threshold=close_threshold,  # Include all neighbors within close_threshold
             medoid_computation_cache=medoid_computation_cache,
-            hp_normalize_min_length=hp_normalize_min_length
+            hp_normalize_min_length=hp_normalize_min_length,
+            distance_store=distance_store
         )
         graph_time = time.time() - graph_start
         timing['proximity_graphs'].append(graph_time)

@@ -227,7 +227,8 @@ class ClusterGraph:
                  cache_dir: Optional[Path] = None, search_method: str = "blast",
                  show_progress: bool = False, close_threshold: Optional[float] = None,
                  medoid_computation_cache: Optional[Dict[frozenset, int]] = None,
-                 hp_normalize_min_length: int = 6):
+                 hp_normalize_min_length: int = 6,
+                 distance_store=None):
         """Initialize K-NN proximity graph.
 
         Args:
@@ -247,7 +248,11 @@ class ClusterGraph:
                             to read from and add to. Pass the same dict to successive graphs
                             built over the same sequences/headers (e.g. one per refinement
                             iteration) so that medoids of unchanged clusters are not recomputed.
+            distance_store: Optional PairwiseDistanceStore. If given, medoids and medoid-to-medoid
+                            distances come from it instead of SPOA MSAs, so the graph does not
+                            depend on alignment context or input order.
         """
+        self.distance_store = distance_store
         self.clusters = clusters
         self.sequences = sequences
         self.headers = headers
@@ -319,6 +324,11 @@ class ClusterGraph:
             logger.debug(f"All medoids retrieved from cache")
             return
 
+        if self.distance_store is not None:
+            for cluster_id, cluster_headers in uncached_clusters:
+                self.medoid_cache[cluster_id] = self._find_cluster_medoid(cluster_headers)
+            return
+
         # Use parallel execution for larger datasets
         if len(uncached_clusters) >= 20:
             num_workers = min(os.cpu_count() or 4, len(uncached_clusters))
@@ -382,6 +392,11 @@ class ClusterGraph:
         if cache_key in self.medoid_computation_cache:
             return self.medoid_computation_cache[cache_key]
 
+        if self.distance_store is not None:
+            medoid_idx = self._store_medoid(cluster_headers)
+            self.medoid_computation_cache[cache_key] = medoid_idx
+            return medoid_idx
+
         # Canonical (input) order, so the medoid depends only on membership
         cluster_headers, cluster_indices = self._members_in_input_order(cluster_headers)
 
@@ -414,6 +429,63 @@ class ClusterGraph:
         return medoid_idx
 
 
+    def _store_medoid(self, cluster_headers: List[str]) -> int:
+        """Medoid from context-free distances. Totals are compared as whole mismatch counts and
+        ties go to the first sequence in sorted order, so it depends only on membership."""
+        store = self.distance_store
+        positions = [store.index[h] for h in cluster_headers]
+        totals = np.rint(np.nansum(store.submatrix(positions), axis=1) * store.length).astype(np.int64)
+        rows = store.row_of[positions]
+        best = min(range(len(positions)), key=lambda k: (int(totals[k]), int(rows[k])))
+        return self.header_to_index[cluster_headers[best]]
+
+    def _knn_from_store(self, search_results, unique_sequences: List[str],
+                        unique_medoids: List[int], sequence_to_clusters) -> None:
+        """Fill the graph from search hits, with medoid distances from the store."""
+        store = self.distance_store
+        lookup = self.neighborhood_finder.sequence_lookup
+        position_of = np.array([store.index[self.headers[i]] for i in unique_medoids], dtype=np.int64)
+        subjects_of: Dict[int, List[int]] = {}
+        for query_header, query_hits in search_results.items():
+            query = int(query_header.split("_")[1])
+            subjects, seen = [], {query}
+            for hit in query_hits:
+                entry = lookup.get(hit.sequence_hash)
+                if not entry:
+                    logger.warning(f"Subject sequence hash not found in lookup: {hit.sequence_hash}")
+                    continue
+                subject = int(entry[0][1].split("_")[1])
+                if subject not in seen:
+                    seen.add(subject)
+                    subjects.append(subject)
+            subjects_of[query] = subjects
+        # One batch, so missing pairs are computed together
+        all_queries = [q for q, subjects in subjects_of.items() for _ in subjects]
+        all_subjects = [s for subjects in subjects_of.values() for s in subjects]
+        if all_queries:
+            distances = store.pair_distances(position_of[all_queries], position_of[all_subjects])
+        else:
+            distances = np.empty(0)
+        offset = 0
+        for query, subjects in subjects_of.items():
+            query_distances = distances[offset:offset + len(subjects)]
+            offset += len(subjects)
+            found = []
+            for subject, distance in zip(subjects, query_distances.tolist()):
+                if distance == distance:  # not NaN
+                    found.extend((c, distance) for c in sequence_to_clusters[unique_sequences[subject]])
+            query_clusters = sequence_to_clusters[unique_sequences[query]]
+            for cluster_id in query_clusters:
+                neighbors = [(c, d) for c, d in found if c != cluster_id]
+                neighbors.extend((c, 0.0) for c in query_clusters if c != cluster_id)
+                neighbors.sort(key=lambda x: (x[1], x[0]))
+                if self.close_threshold is not None:
+                    within = [n for n in neighbors if n[1] <= self.close_threshold]
+                    self.knn_graph[cluster_id] = within if len(within) >= self.k_neighbors \
+                        else neighbors[:self.k_neighbors]
+                else:
+                    self.knn_graph[cluster_id] = neighbors[:self.k_neighbors]
+
     def _build_knn_graph(self) -> None:
         """Build K-NN graph using BLAST on cluster medoid sequences."""
         logger.debug("Building BLAST K-NN graph")
@@ -431,8 +503,14 @@ class ClusterGraph:
         unique_headers = []
         sequence_to_clusters = {}  # Maps sequence content -> list of cluster_ids
         sequence_to_unique_idx = {}  # Maps sequence content -> index in unique arrays
+        unique_medoids = []  # Global index of each unique medoid
 
-        for cluster_id, medoid_global_idx in self.medoid_cache.items():
+        medoid_items = list(self.medoid_cache.items())
+        if self.distance_store is not None:
+            # A search database in sequence order does not depend on input order
+            medoid_items.sort(key=lambda item: (self.sequences[item[1]].upper(), item[0]))
+
+        for cluster_id, medoid_global_idx in medoid_items:
             medoid_sequence = self.sequences[medoid_global_idx]
 
             logger.debug(f"Cluster {cluster_id}: medoid sequence {len(medoid_sequence)} chars, "
@@ -442,6 +520,7 @@ class ClusterGraph:
                 # First time seeing this sequence - add to unique arrays
                 unique_idx = len(unique_sequences)
                 unique_sequences.append(medoid_sequence)
+                unique_medoids.append(medoid_global_idx)
                 unique_headers.append(f"medoid_{unique_idx}")  # Simple sequential header
                 sequence_to_clusters[medoid_sequence] = []
                 sequence_to_unique_idx[medoid_sequence] = unique_idx
@@ -505,6 +584,10 @@ class ClusterGraph:
         # Initialize empty neighbor lists for all clusters
         for cluster_id in self.medoid_cache.keys():
             self.knn_graph[cluster_id] = []
+
+        if self.distance_store is not None:
+            self._knn_from_store(search_results, unique_sequences, unique_medoids, sequence_to_clusters)
+            return
 
         # Process search results for each unique medoid sequence
         search_result_items = list(search_results.items())
