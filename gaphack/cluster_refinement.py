@@ -607,7 +607,8 @@ class RefinementConfig:
                  accept: str = "all",
                  split_pass: bool = False,
                  placement: bool = False,
-                 distance_cache: Optional[Path] = None):
+                 distance_cache: Optional[Path] = None,
+                 partial_fraction: Optional[float] = None):
         """Initialize refinement configuration.
 
         Args:
@@ -624,6 +625,8 @@ class RefinementConfig:
             split_pass: Run the gap-checked split pass after refinement (see refine_final)
             placement: Place singletons after refinement (see refine_final)
             distance_cache: Directory for saved pairwise distances (default: not saved)
+            partial_fraction: If set, sequences shorter than this fraction of the median length
+                are left out of refinement and placed afterwards (see refine_partials)
         """
         if distance_method not in ("spoa", "affine"):
             raise ValueError(f"Unknown distance method {distance_method!r}")
@@ -632,6 +635,7 @@ class RefinementConfig:
         self.split_pass = split_pass
         self.placement = placement
         self.distance_cache = distance_cache
+        self.partial_fraction = partial_fraction
         self.max_full_gaphack_size = max_full_gaphack_size
         self.close_threshold = close_threshold
         self.max_iterations = max_iterations
@@ -1620,6 +1624,23 @@ def refine_clusters(
     # Determine close threshold (default to max_lump if not specified)
     close_threshold = config.close_threshold if config.close_threshold is not None else max_lump
 
+    # Partials stay out of refinement and are placed at the end
+    partial_headers: List[str] = []
+    sequence_of = dict(zip(headers, sequences))
+    if config.partial_fraction is not None:
+        from .refine_partials import split_partials
+        full_headers, partial_headers, threshold = split_partials(headers, sequences, config.partial_fraction)
+        if not full_headers:
+            raise ValueError("No full-length sequences to refine")
+        logger.info(f"Setting aside {len(partial_headers)} partial sequences (shorter than {threshold:.0f} bp)")
+        if partial_headers:
+            set_aside = set(partial_headers)
+            all_clusters = {cid: kept for cid, kept in
+                            ((cid, [h for h in members if h not in set_aside])
+                             for cid, members in all_clusters.items()) if kept}
+            headers = [h for h in headers if h not in set_aside]
+            sequences = [sequence_of[h] for h in headers]
+
     # Whole-set distances, needed by every stage except plain SPOA refinement
     store = distance_store
     needs_store = (config.distance_method == "affine" or config.accept != "all"
@@ -1684,6 +1705,23 @@ def refine_clusters(
                 "clusters_after": len(final_clusters),
                 "cluster_count_change": len(final_clusters) - len(all_clusters),
                 "final_stages": final_stats,
+            })
+
+        if config.partial_fraction is not None:
+            from .refine_partials import place_partials
+            final_clusters, records = place_partials(
+                final_clusters, partial_headers, sequence_of, max_lump, cluster_id_generator,
+                hp_normalize_min_length=hp_normalize_min_length)
+            status_counts: Dict[str, int] = {}
+            for record in records:
+                status_counts[record["status"]] = status_counts.get(record["status"], 0) + 1
+            logger.info(f"Partials: {status_counts}")
+            tracking_info.clusters_after = final_clusters
+            tracking_info.partial_placements = records
+            tracking_info.summary_stats.update({
+                "clusters_after": len(final_clusters),
+                "cluster_count_change": len(final_clusters) - len(all_clusters),
+                "partials": {"set_aside": len(records), **status_counts},
             })
 
         if store is not None and config.distance_cache is not None:
