@@ -630,6 +630,11 @@ def main():
                        help='Skip the final pass that splits clusters holding a real P95 barcode gap')
     parser.add_argument('--no-placement', action='store_true',
                        help='Skip the final placement of singletons into their clearly nearest cluster')
+    parser.add_argument('--set-aside-partials', nargs='?', type=float, const=0.75, default=None,
+                       metavar='FRACTION',
+                       help='Leave sequences shorter than FRACTION of the median length (default '
+                            'fraction: 0.75) out of refinement, then place each in its clearly '
+                            'nearest cluster; writes partial_placements.tsv')
     parser.add_argument('--distance-cache', type=Path, default=None, metavar='DIR',
                        help='Directory for saved pairwise distances, reused by later runs on the '
                             'same sequences (default: not saved)')
@@ -763,7 +768,8 @@ def main():
             accept=args.accept,
             split_pass=not args.no_split_pass,
             placement=not args.no_placement,
-            distance_cache=args.distance_cache
+            distance_cache=args.distance_cache,
+            partial_fraction=args.set_aside_partials
         )
 
         refinement_id_generator = ClusterIDGenerator(stage_name="refined", refinement_count=0)
@@ -829,6 +835,21 @@ def main():
             header_mapping=header_mapping,
             renumber=renumber
         )
+
+        partial_records = getattr(refinement_info, 'partial_placements', None)
+        if partial_records:
+            import csv
+            columns = ['header', 'status', 'length', 'cluster', 'distance', 'runner_up',
+                       'runner_up_distance', 'singleton']
+            with open(final_output_dir / "partial_placements.tsv", "w", newline="") as f:
+                writer = csv.DictWriter(f, columns, delimiter="\t", restval="")
+                writer.writeheader()
+                for record in partial_records:
+                    row = dict(record)
+                    for key in ('cluster', 'runner_up', 'singleton'):
+                        if row.get(key):
+                            row[key] = id_mapping.get(row[key], row[key])
+                    writer.writerow(row)
 
         timing['writing'] = time.time() - write_start
 

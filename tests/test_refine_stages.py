@@ -230,6 +230,46 @@ class TestFinalStages:
         assert placed["t"] == [headers[7]] and "s" not in placed
 
 
+class TestPartials:
+    def test_split_by_length(self):
+        from gaphack.refine_partials import split_partials
+        headers = ["a", "b", "c", "d", "e"]
+        sequences = ["A" * 100, "A" * 100, "A" * 90, "A" * 60, "A" * 40]
+        full, partial, threshold = split_partials(headers, sequences, 0.75)
+        assert full == ["a", "b", "c"] and partial == ["d", "e"]
+        assert threshold == pytest.approx(0.75 * 90)
+
+    @pytest.mark.skipif(shutil.which("vsearch") is None, reason="vsearch not installed")
+    def test_partial_placed_only_when_clearly_nearest(self):
+        from gaphack.refine_partials import place_partials
+        from gaphack.refinement_types import ClusterIDGenerator
+        rng = random.Random(3)
+        base = "".join(rng.choice("ACGT") for _ in range(600))
+
+        def variant(sequence, positions):
+            s = list(sequence)
+            for p in positions:
+                s[p] = {"A": "C", "C": "G", "G": "T", "T": "A"}[s[p]]
+            return "".join(s)
+
+        # Two groups that differ at 30 sites spread along the sequence
+        other = variant(base, range(10, 600, 20))
+        sequence_of = {f"a{i}": variant(base, [5 + i]) for i in range(4)}
+        sequence_of.update({f"b{i}": variant(other, [7 + i]) for i in range(4)})
+        clusters = {"A": [f"a{i}" for i in range(4)], "B": [f"b{i}" for i in range(4)]}
+        sequence_of["clear"] = base[300:]                     # second half of group A
+        unrelated = "".join(rng.choice("ACGT") for _ in range(300))
+        sequence_of["none"] = unrelated
+        placed, records = place_partials(clusters, ["clear", "none"], sequence_of, max_lump=0.02,
+                                         cluster_id_generator=ClusterIDGenerator(stage_name="refined"),
+                                         workers=1)
+        status = {r["header"]: r["status"] for r in records}
+        assert status == {"clear": "placed", "none": "no_hit"}
+        assert "clear" in placed["A"]
+        assert sum("none" in m for m in placed.values()) == 1
+        assert sorted(h for m in placed.values() for h in m) == sorted(sequence_of)
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(shutil.which("vsearch") is None, reason="vsearch not installed")
 class TestContextFreeRefinement:
@@ -262,6 +302,25 @@ class TestContextFreeRefinement:
 
         again, _ = self._refine(sequences, headers, start, tmp_path)
         assert {frozenset(m) for m in again.values()} == {frozenset(m) for m in refined.values()}
+
+    def test_partials_are_set_aside_and_every_sequence_is_kept(self, tmp_path):
+        from gaphack.cluster_refinement import RefinementConfig, refine_clusters
+        sequences, headers = self._load()
+        sequences = list(sequences)
+        shortened = headers[:3]
+        for i in range(3):
+            sequences[i] = sequences[i][len(sequences[i]) // 2:]
+        half = len(headers) // 2
+        start = {"start_a": headers[:half], "start_b": headers[half:]}
+        config = RefinementConfig(close_threshold=0.02, max_iterations=20, search_method="vsearch",
+                                  distance_method="affine", accept="hybrid:3", split_pass=True,
+                                  placement=True, partial_fraction=0.75)
+        refined, info = refine_clusters(all_clusters=start, sequences=sequences, headers=headers,
+                                        min_split=0.005, max_lump=0.02, target_percentile=95, config=config)
+        assert sorted(h for m in refined.values() for h in m) == sorted(headers)
+        recorded = {r["header"] for r in info.partial_placements}   # the file has a few of its own
+        assert set(shortened) <= recorded
+        assert info.summary_stats["partials"]["set_aside"] == len(recorded)
 
     def test_input_order_does_not_change_the_result(self, tmp_path):
         sequences, headers = self._load()
