@@ -284,6 +284,11 @@ class PairwiseDistanceStore:
         b = np.tile(c, len(r))
         return self._row_distances(a, b).reshape(len(r), len(c))
 
+    def pair_distances(self, a: Sequence[int], b: Sequence[int]) -> np.ndarray:
+        """Distances between positions a[k] and b[k], computing missing pairs in one batch."""
+        return self._row_distances(self.row_of[np.asarray(a, dtype=np.int64)],
+                                   self.row_of[np.asarray(b, dtype=np.int64)])
+
     def distance(self, i: int, j: int) -> float:
         a, b = self.row_of[[i]], self.row_of[[j]]
         return float(self._row_distances(a, b)[0])

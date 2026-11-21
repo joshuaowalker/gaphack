@@ -250,3 +250,17 @@ class TestContextFreeRefinement:
 
         again, _ = self._refine(sequences, headers, start, tmp_path)
         assert {frozenset(m) for m in again.values()} == {frozenset(m) for m in refined.values()}
+
+    def test_input_order_does_not_change_the_result(self, tmp_path):
+        sequences, headers = self._load()
+        half = len(headers) // 2
+        start = {"start_a": headers[:half], "start_b": headers[half:]}
+        refined, _ = self._refine(sequences, headers, start, tmp_path)
+
+        rng = random.Random(7)
+        order = list(range(len(headers)))
+        rng.shuffle(order)
+        shuffled_start = {c: rng.sample(m, len(m)) for c, m in reversed(list(start.items()))}
+        shuffled, _ = self._refine([sequences[i] for i in order], [headers[i] for i in order],
+                                   shuffled_start, tmp_path)
+        assert {frozenset(m) for m in shuffled.values()} == {frozenset(m) for m in refined.values()}
