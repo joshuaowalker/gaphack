@@ -602,7 +602,12 @@ class RefinementConfig:
                  max_iterations: int = 10,
                  k_neighbors: int = 20,
                  search_method: str = "blast",
-                 random_seed: Optional[int] = None):
+                 random_seed: Optional[int] = None,
+                 distance_method: str = "spoa",
+                 accept: str = "all",
+                 split_pass: bool = False,
+                 placement: bool = False,
+                 distance_cache: Optional[Path] = None):
         """Initialize refinement configuration.
 
         Args:
@@ -612,7 +617,21 @@ class RefinementConfig:
             k_neighbors: K-NN graph parameter (default: 20)
             search_method: "blast" or "vsearch" for proximity graph
             random_seed: Seed for randomizing seed order (default: None for random seed)
+            distance_method: Distances inside scopes: "spoa" (an MSA per scope) or "affine"
+                (context-free pairwise, see refine_distances). gaphack-refine defaults to affine.
+            accept: Which scope results to keep: "all", "improve" or "hybrid:N" (see
+                refine_acceptance). gaphack-refine defaults to hybrid:3.
+            split_pass: Run the gap-checked split pass after refinement (see refine_final)
+            placement: Place singletons after refinement (see refine_final)
+            distance_cache: Directory for saved pairwise distances (default: not saved)
         """
+        if distance_method not in ("spoa", "affine"):
+            raise ValueError(f"Unknown distance method {distance_method!r}")
+        self.distance_method = distance_method
+        self.accept = accept
+        self.split_pass = split_pass
+        self.placement = placement
+        self.distance_cache = distance_cache
         self.max_full_gaphack_size = max_full_gaphack_size
         self.close_threshold = close_threshold
         self.max_iterations = max_iterations
@@ -763,7 +782,8 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
                                               alpha: float = 0.0,
                                               return_distance_data: bool = False,
                                               hp_normalize_min_length: int = 6,
-                                              tie_break_epsilon: Union[float, str] = "auto") -> Tuple[Dict[str, List[str]], Dict]:
+                                              tie_break_epsilon: Union[float, str] = "auto",
+                                              distance_store=None) -> Tuple[Dict[str, List[str]], Dict]:
     """Apply full gapHACk clustering to a scope of sequences, returning clusters and metadata.
 
     Args:
@@ -777,16 +797,20 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
         gap_method: Gap calculation method ('global' or 'local')
         alpha: Parsimony parameter for local gap (default: 0.0)
         return_distance_data: If True, include distance matrix in metadata for reuse (default: False)
+        distance_store: Optional PairwiseDistanceStore; if given, the scope's distances come
+            from it instead of a per-scope SPOA MSA
 
     Returns:
         Tuple of (cluster_dict, metadata_dict) where metadata includes gap_size and
         optionally distance_matrix and scope_headers if return_distance_data=True
     """
-    # Create MSA-based distance provider for scope
-    # This provides consistent alignment across all sequences in the scope
-    from .distance_providers import MSACachedDistanceProvider
-    msa_provider = MSACachedDistanceProvider(scope_sequences, scope_headers,
-                                               hp_normalize_min_length=hp_normalize_min_length)
+    if distance_store is not None:
+        msa_provider = distance_store.scope_provider(scope_headers)
+    else:
+        # MSA-based provider: one consistent alignment across all sequences in the scope
+        from .distance_providers import MSACachedDistanceProvider
+        msa_provider = MSACachedDistanceProvider(scope_sequences, scope_headers,
+                                                 hp_normalize_min_length=hp_normalize_min_length)
 
     # Build distance matrix from MSA
     distance_matrix = msa_provider.build_distance_matrix()
@@ -899,13 +923,16 @@ def apply_full_gaphack_to_scope(scope_sequences: List[str], scope_headers: List[
 
 def execute_refinement_operations(
     current_clusters: Dict[str, List[str]],
-    operations: List[Dict]
+    operations: List[Dict],
+    acceptance=None
 ) -> Tuple[Dict[str, List[str]], bool, Set[frozenset]]:
     """Execute all refinement operations, handling overlaps and tracking changes.
 
     Args:
         current_clusters: Current cluster state
         operations: List of refinement operations to apply
+        acceptance: Optional AcceptanceRule deciding which results to keep (default: all).
+            A rejected scope's current state is marked converged, so it is not retried unchanged.
 
     Returns:
         Tuple of (next_clusters, changes_made, new_converged_scopes)
@@ -928,32 +955,44 @@ def execute_refinement_operations(
             logger.info(f"Skipping operation for seed {seed_id} - inputs already consumed")
             continue
 
-        # Always cache the POST-refinement signature
+        # Check if any changes needed: AMI == 1.0 means perfect agreement (no changes)
+        if ami == 1.0:
+            # No changes - clustering is already in stable state
+            new_converged_scopes.add(scope_signature)
+            seq_set, cluster_pattern = scope_signature
+            logger.debug(f"Scope stable (AMI=1.0): {len(seq_set)} sequences, {len(cluster_pattern)} clusters")
+            if acceptance is not None:
+                acceptance.note_unchanged()
+            continue
+
+        # Outputs, excluding context headers
+        context_headers = op.get('context_headers', set())
+        outputs = {}
+        for output_id, output_headers in output_clusters.items():
+            if context_headers:
+                filtered = [h for h in output_headers if h not in context_headers]
+                if filtered:
+                    outputs[output_id] = filtered
+            else:
+                outputs[output_id] = output_headers
+
+        if acceptance is not None and not acceptance.decide(next_clusters, set(input_cluster_ids), outputs):
+            core = frozenset(h for cid in input_cluster_ids for h in current_clusters[cid])
+            pattern = frozenset(frozenset(current_clusters[cid]) for cid in input_cluster_ids)
+            new_converged_scopes.add((core, pattern))
+            continue
+
+        # Cache the POST-refinement signature
         # This optimization is valid because gapHACk is deterministic on sequences
         # Cache semantics: "Refining these sequences produces this clustering"
         # Confirmed empirically through extensive testing
         new_converged_scopes.add(scope_signature)
 
-        # Check if any changes needed: AMI == 1.0 means perfect agreement (no changes)
-        if ami == 1.0:
-            # No changes - clustering is already in stable state
-            seq_set, cluster_pattern = scope_signature
-            logger.debug(f"Scope stable (AMI=1.0): {len(seq_set)} sequences, {len(cluster_pattern)} clusters")
-            continue
-
-        # Apply refinement: remove core inputs, add outputs (excluding context headers)
-        context_headers = op.get('context_headers', set())
+        # Apply refinement: remove core inputs, add outputs
         for input_id in input_cluster_ids:
             if input_id in next_clusters:
                 del next_clusters[input_id]
-
-        for output_id, output_headers in output_clusters.items():
-            if context_headers:
-                filtered = [h for h in output_headers if h not in context_headers]
-                if filtered:
-                    next_clusters[output_id] = filtered
-            else:
-                next_clusters[output_id] = output_headers
+        next_clusters.update(outputs)
 
         changes_made = True
 
@@ -979,7 +1018,9 @@ def iterative_refinement(
     gap_method: str = 'global',
     alpha: float = 0.0,
     hp_normalize_min_length: int = 6,
-    tie_break_epsilon: Union[float, str] = "auto"
+    tie_break_epsilon: Union[float, str] = "auto",
+    distance_store=None,
+    acceptance=None
 ) -> Tuple[Dict[str, List[str]], 'ProcessingStageInfo']:
     """Iteratively refine clusters using neighborhood-based seeding.
 
@@ -1005,6 +1046,8 @@ def iterative_refinement(
         gap_method: Gap calculation method ('global' or 'local')
         alpha: Parsimony parameter for local gap method (default: 0.0)
               Score = local_gap / (num_clusters^alpha)
+        distance_store: Optional PairwiseDistanceStore for scope distances (default: SPOA MSAs)
+        acceptance: Optional AcceptanceRule deciding which scope results to keep (default: all)
 
     Returns:
         Tuple of (refined_clusters, tracking_info)
@@ -1217,7 +1260,8 @@ def iterative_refinement(
                 alpha=alpha,
                 return_distance_data=True,
                 hp_normalize_min_length=hp_normalize_min_length,
-                tie_break_epsilon=tie_break_epsilon
+                tie_break_epsilon=tie_break_epsilon,
+                distance_store=distance_store
             )
 
             # Compute convergence metrics for output clusters using scope distance matrix
@@ -1337,10 +1381,18 @@ def iterative_refinement(
                        f"min={min_count}, max={max_count}, mean={mean_count:.1f}")
 
         # Execute all refinement operations and track changes
-        next_clusters, changes_made, new_converged = execute_refinement_operations(
-            current_clusters=current_clusters,
-            operations=refinement_operations
-        )
+        if acceptance is not None:
+            acceptance.begin_iteration(global_iteration, current_clusters)
+            next_clusters, changes_made, new_converged = execute_refinement_operations(
+                current_clusters=current_clusters,
+                operations=refinement_operations,
+                acceptance=acceptance
+            )
+        else:
+            next_clusters, changes_made, new_converged = execute_refinement_operations(
+                current_clusters=current_clusters,
+                operations=refinement_operations
+            )
 
         # Update converged scopes
         converged_scopes.update(new_converged)
@@ -1520,7 +1572,8 @@ def refine_clusters(
     gap_method: str = 'global',
     alpha: float = 0.0,
     hp_normalize_min_length: int = 6,
-    tie_break_epsilon: Union[float, str] = "auto"
+    tie_break_epsilon: Union[float, str] = "auto",
+    distance_store=None
 ) -> Tuple[Dict[str, List[str]], 'ProcessingStageInfo']:
     """Iteratively refine clusters using neighborhood-based approach.
 
@@ -1543,6 +1596,8 @@ def refine_clusters(
         gap_method: Gap calculation method ('global' or 'local')
         alpha: Parsimony parameter for local gap method (default: 0.0)
               Score = local_gap / (num_clusters^alpha)
+        distance_store: Optional ready PairwiseDistanceStore (with near lists). If omitted and
+              the config needs one, it is built here and closed afterwards.
 
     Returns:
         Tuple of (refined_clusters, tracking_info)
@@ -1564,28 +1619,73 @@ def refine_clusters(
     # Determine close threshold (default to max_lump if not specified)
     close_threshold = config.close_threshold if config.close_threshold is not None else max_lump
 
-    # Run iterative refinement
-    final_clusters, tracking_info = iterative_refinement(
-        all_clusters=all_clusters,
-        sequences=sequences,
-        headers=headers,
-        min_split=min_split,
-        max_lump=max_lump,
-        target_percentile=target_percentile,
-        close_threshold=close_threshold,
-        max_iterations=config.max_iterations,
-        config=config,
-        cluster_id_generator=cluster_id_generator,
-        show_progress=show_progress,
-        checkpoint_frequency=checkpoint_frequency,
-        checkpoint_output_dir=checkpoint_output_dir,
-        header_mapping=header_mapping,
-        resume_state=resume_state,
-        gap_method=gap_method,
-        alpha=alpha,
-        hp_normalize_min_length=hp_normalize_min_length,
-        tie_break_epsilon=tie_break_epsilon
-    )
+    # Whole-set distances, needed by every stage except plain SPOA refinement
+    store = distance_store
+    needs_store = (config.distance_method == "affine" or config.accept != "all"
+                   or config.split_pass or config.placement)
+    owns_store = store is None and needs_store
+    if owns_store:
+        from .refine_distances import build_distance_store
+        by_header = dict(zip(headers, sequences))  # input clusters may share a sequence
+        store = build_distance_store(list(by_header), list(by_header.values()), hp_normalize_min_length,
+                                     cache_directory=config.distance_cache)
+    acceptance = None
+    if config.accept != "all":
+        from .refine_acceptance import AcceptanceRule
+        acceptance = AcceptanceRule(config.accept, store)
+
+    try:
+        # Run iterative refinement
+        final_clusters, tracking_info = iterative_refinement(
+            all_clusters=all_clusters,
+            sequences=sequences,
+            headers=headers,
+            min_split=min_split,
+            max_lump=max_lump,
+            target_percentile=target_percentile,
+            close_threshold=close_threshold,
+            max_iterations=config.max_iterations,
+            config=config,
+            cluster_id_generator=cluster_id_generator,
+            show_progress=show_progress,
+            checkpoint_frequency=checkpoint_frequency,
+            checkpoint_output_dir=checkpoint_output_dir,
+            header_mapping=header_mapping,
+            resume_state=resume_state,
+            gap_method=gap_method,
+            alpha=alpha,
+            hp_normalize_min_length=hp_normalize_min_length,
+            tie_break_epsilon=tie_break_epsilon,
+            distance_store=store if config.distance_method == "affine" else None,
+            acceptance=acceptance
+        )
+        if acceptance is not None:
+            tracking_info.summary_stats["acceptance"] = {"rule": acceptance.spec, "per_iteration": acceptance.stats}
+
+        if config.split_pass or config.placement:
+            from .refine_final import gap_checked_split, place_singletons
+            final_stats: Dict[str, object] = {"clusters_refined": len(final_clusters)}
+            if config.split_pass:
+                final_clusters, final_stats["split_pass"] = gap_checked_split(
+                    final_clusters, store, min_split, max_lump, target_percentile, tie_break_epsilon,
+                    cluster_id_generator, max_size=config.max_full_gaphack_size)
+                logger.info(f"Split pass: {final_stats['split_pass']}")
+            if config.placement:
+                final_clusters, final_stats["singletons_placed"] = place_singletons(
+                    final_clusters, store, max_lump)
+                logger.info(f"Placed {final_stats['singletons_placed']} singletons")
+            tracking_info.clusters_after = final_clusters
+            tracking_info.summary_stats.update({
+                "clusters_after": len(final_clusters),
+                "cluster_count_change": len(final_clusters) - len(all_clusters),
+                "final_stages": final_stats,
+            })
+
+        if store is not None and config.distance_cache is not None:
+            store.save(config.distance_cache)
+    finally:
+        if owns_store:
+            store.close()
 
     logger.info("=" * 80)
     logger.info(f"ITERATIVE REFINEMENT COMPLETE")
