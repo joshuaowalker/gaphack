@@ -107,7 +107,7 @@ class TestPairwiseDistanceStore:
         headers = ["a", "b", "c", "d"]
         store = PairwiseDistanceStore(headers, seqs, workers=1)
         try:
-            store.build_near()
+            store.build_near(radius=0.025)
             assert sorted(store.near[0].tolist()) == [1, 2, 3]   # includes its identical twin
             path = store.save(tmp_path)
             assert path.exists()
@@ -116,7 +116,8 @@ class TestPairwiseDistanceStore:
             store.close()
         again = PairwiseDistanceStore(headers[::-1], seqs[::-1], workers=1)
         try:
-            assert again.load(tmp_path)
+            assert again.load(tmp_path, radius=0.02)
+            assert again.near_radius == 0.02
             assert sorted(again.near[again.index["a"]].tolist()) == sorted(
                 again.index[h] for h in ("b", "c", "d"))
             again.submatrix([0, 1, 2, 3])
@@ -156,6 +157,17 @@ class TestAcceptance:
         rule.begin_iteration(2, good)
         assert rule.decide(good, {"a", "b"}, bad) is False
         assert rule.stats[2]["rejected"] == 1
+
+    def test_neighbours_beyond_the_cap_do_not_matter(self):
+        headers, matrix = blocks([4, 4], within=0.002, between=0.03)
+        wide = LocalGapObjective(MatrixSource(matrix, headers, radius=0.05), gap_cap=0.02)
+        narrow = LocalGapObjective(MatrixSource(matrix, headers, radius=0.02), gap_cap=0.02)
+        clusters = {"a": headers[:4], "b": headers[4:]}
+        wide.bind(clusters)
+        narrow.bind(clusters)
+        members = clusters.__getitem__
+        for obj in (wide, narrow):
+            assert obj._cluster_gap("a", members, obj.cluster_of.get) == pytest.approx(3 * (0.02 - 0.002))
 
     def test_commit_keeps_later_decisions_consistent(self):
         headers, matrix = blocks([3, 3, 3], within=0.002, between=0.015)
