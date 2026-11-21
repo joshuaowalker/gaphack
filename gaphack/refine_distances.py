@@ -30,10 +30,12 @@ logger = logging.getLogger(__name__)
 AFFINE_SCORES = (5, -4, -12, -1)
 # Bump when alignment or scoring changes, so saved caches are not reused
 DISTANCE_VERSION = 1
-# Radius of the near-neighbour lists
-NEAR_RADIUS = 0.05
-# Candidate pairs farther than this by the cheap edlib distance are not aligned
-EDLIB_PREFILTER = 0.08
+# Candidate pairs farther than this by the cheap edlib distance (the smaller of the two
+# orientations, since edlib's result depends on which sequence comes first) are not aligned
+EDLIB_PREFILTER = 0.06
+# Candidates vsearch may reject per query before moving on. Enough to find every pair within
+# the near radius on the test sets, and it keeps the search close to linear in the sequences.
+VSEARCH_MAXREJECTS = 32
 
 _FIB = np.uint64(0x9E3779B97F4A7C15)
 
@@ -97,12 +99,17 @@ def _affine_chunk(chunk: List[Tuple[int, int]]) -> List[float]:
 
 
 def _edlib_chunk(chunk: List[Tuple[int, int]]) -> List[float]:
-    """Cheap adjusted-identity (edlib) distances, used only to prefilter candidates."""
+    """Cheap adjusted-identity (edlib) distances, used only to prefilter candidates: the smaller
+    of the two orientations."""
     import adjusted_identity as ai
 
-    return [ai.align_and_score(_worker_sequences[i], _worker_sequences[j],
-                               adjustment_params=_worker_edlib_params).mismatches / _worker_length
-            for i, j in chunk]
+    out = []
+    for i, j in chunk:
+        a, b = _worker_sequences[i], _worker_sequences[j]
+        forward = ai.align_and_score(a, b, adjustment_params=_worker_edlib_params).mismatches
+        backward = ai.align_and_score(b, a, adjustment_params=_worker_edlib_params).mismatches
+        out.append(min(forward, backward) / _worker_length)
+    return out
 
 
 class _PairTable:
@@ -175,7 +182,7 @@ class _PairTable:
 
 
 class _NearLists:
-    """near[i]: positions of the sequences within NEAR_RADIUS of position i."""
+    """near[i]: positions of the sequences within the store's near radius of position i."""
 
     def __init__(self, store: "PairwiseDistanceStore", by_row: List[np.ndarray]):
         self._store = store
@@ -220,6 +227,7 @@ class PairwiseDistanceStore:
         self._table = _PairTable()
         self._pool: Optional[ProcessPoolExecutor] = None
         self.near: Optional[_NearLists] = None
+        self.near_radius: Optional[float] = None
         self.computed = 0
 
     # --- computation -------------------------------------------------------------------
@@ -295,8 +303,8 @@ class PairwiseDistanceStore:
 
     # --- near-neighbour lists ----------------------------------------------------------
 
-    def build_near(self, radius: float = NEAR_RADIUS, vsearch_id: float = 0.9, maxaccepts: int = 200,
-                   maxrejects: int = 0, threads: Optional[int] = None,
+    def build_near(self, radius: float, vsearch_id: float = 0.9, maxaccepts: int = 200,
+                   maxrejects: int = VSEARCH_MAXREJECTS, threads: Optional[int] = None,
                    prefilter: Optional[float] = EDLIB_PREFILTER) -> int:
         """Build near lists: a vsearch self-search proposes candidates, a cheap edlib distance
         drops those clearly too far, and affine distances decide. Returns the candidate count."""
@@ -314,6 +322,7 @@ class PairwiseDistanceStore:
             raw = np.loadtxt(hits, dtype=np.int64, ndmin=2) if hits.stat().st_size else np.empty((0, 2), dtype=np.int64)
         if not raw.size:
             self.near = _NearLists(self, [np.empty(0, dtype=np.int64) for _ in self.rows])
+            self.near_radius = radius
             return 0
         low, high = np.minimum(raw[:, 0], raw[:, 1]), np.maximum(raw[:, 0], raw[:, 1])
         distinct = low != high
@@ -328,6 +337,7 @@ class PairwiseDistanceStore:
         distances = self._row_distances(low, high)
         close = distances <= radius  # NaN compares False
         self._set_near(low[close], high[close])
+        self.near_radius = radius
         return n_candidates
 
     def _set_near(self, low: np.ndarray, high: np.ndarray) -> None:
@@ -340,63 +350,80 @@ class PairwiseDistanceStore:
 
     # --- persistence -------------------------------------------------------------------
 
-    def fingerprint(self, radius: float = NEAR_RADIUS) -> str:
+    def fingerprint(self) -> str:
         h = hashlib.sha256()
-        h.update(repr((DISTANCE_VERSION, AFFINE_SCORES, self.hp_normalize_min_length, self.length,
-                       radius)).encode())
+        h.update(repr((DISTANCE_VERSION, AFFINE_SCORES, self.hp_normalize_min_length,
+                       self.length)).encode())
         for s in self.rows:
             h.update(s.encode())
             h.update(b"\n")
         return h.hexdigest()
 
-    def cache_path(self, directory: Union[str, Path], radius: float = NEAR_RADIUS) -> Path:
-        return Path(directory) / f"refine_distances_{self.fingerprint(radius)[:20]}.npz"
+    def cache_path(self, directory: Union[str, Path]) -> Path:
+        return Path(directory) / f"refine_distances_{self.fingerprint()[:20]}.npz"
 
-    def save(self, directory: Union[str, Path], radius: float = NEAR_RADIUS) -> Path:
+    def save(self, directory: Union[str, Path]) -> Path:
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
-        path = self.cache_path(directory, radius)
+        path = self.cache_path(directory)
         keys, values = self._table.items()
         by_row = self.near.by_row if self.near is not None else [np.empty(0, dtype=np.int64)] * self.n_rows
         lengths = np.array([len(x) for x in by_row], dtype=np.int64)
         flat = np.concatenate(by_row) if lengths.sum() else np.empty(0, dtype=np.int64)
         temporary = path.with_name(path.stem + ".tmp.npz")
-        np.savez(temporary, fingerprint=self.fingerprint(radius), keys=keys, values=values,
-                 near_flat=flat, near_lengths=lengths, has_near=self.near is not None)
+        np.savez(temporary, fingerprint=self.fingerprint(), keys=keys, values=values,
+                 near_flat=flat, near_lengths=lengths, has_near=self.near is not None,
+                 near_radius=self.near_radius if self.near_radius is not None else -1.0)
         temporary.replace(path)
         return path
 
-    def load(self, directory: Union[str, Path], radius: float = NEAR_RADIUS) -> bool:
-        """Load a saved cache if it was made for exactly these sequences and settings."""
-        path = self.cache_path(directory, radius)
+    def load(self, directory: Union[str, Path], radius: Optional[float] = None) -> bool:
+        """Load a saved cache if it was made for exactly these sequences and settings. Its near
+        lists are used if they cover ``radius`` (trimmed to it); otherwise only the distances."""
+        path = self.cache_path(directory)
         if not path.exists():
             return False
         with np.load(path) as saved:
-            if str(saved["fingerprint"]) != self.fingerprint(radius):
+            if str(saved["fingerprint"]) != self.fingerprint():
                 return False
             table = _PairTable()
             table.put(saved["keys"], saved["values"])
             self._table = table
-            if bool(saved["has_near"]):
+            saved_radius = float(saved["near_radius"])
+            if bool(saved["has_near"]) and (radius is None or saved_radius >= radius - 1e-12):
                 self.near = _NearLists(self, np.split(saved["near_flat"],
                                                       np.cumsum(saved["near_lengths"])[:-1]))
+                self.near_radius = saved_radius
+        if self.near is not None and radius is not None and radius < self.near_radius - 1e-12:
+            self._trim_near(radius)
         return True
+
+    def _trim_near(self, radius: float) -> None:
+        by_row = self.near.by_row
+        low = np.repeat(np.arange(self.n_rows), [len(x) for x in by_row])
+        high = np.concatenate(by_row) if len(low) else np.empty(0, dtype=np.int64)
+        upper = low < high
+        low, high = low[upper], high[upper]
+        close = self._row_distances(low, high) <= radius
+        self._set_near(low[close], high[close])
+        self.near_radius = radius
 
     def scope_provider(self, headers: Sequence[str]) -> "StoreScopeProvider":
         return StoreScopeProvider(self, headers)
 
 
-def build_distance_store(headers: Sequence[str], sequences: Sequence[str],
+def build_distance_store(headers: Sequence[str], sequences: Sequence[str], radius: float,
                          hp_normalize_min_length: int = 6,
                          cache_directory: Optional[Union[str, Path]] = None,
                          workers: Optional[int] = None) -> PairwiseDistanceStore:
-    """A store with near-neighbour lists, loaded from a matching saved cache when there is one."""
+    """A store with near-neighbour lists out to ``radius``, loaded from a matching saved cache
+    when there is one."""
     store = PairwiseDistanceStore(headers, sequences, hp_normalize_min_length, workers)
-    if cache_directory is not None and store.load(cache_directory) and store.near is not None:
+    if cache_directory is not None and store.load(cache_directory, radius) and store.near is not None:
         logger.info(f"Loaded pairwise distances from {store.cache_path(cache_directory)}")
         return store
     try:
-        candidates = store.build_near()
+        candidates = store.build_near(radius)
     except FileNotFoundError as e:
         store.close()
         raise RuntimeError("Context-free distances need vsearch on the PATH. Install it, or use "

@@ -19,6 +19,9 @@ from .core import GapOptimizedClustering
 
 logger = logging.getLogger(__name__)
 
+# How much closer a singleton must be to its nearest cluster than to the runner-up
+PLACEMENT_MARGIN = 0.005
+
 
 def consolidate_parts(parts: Sequence[Sequence[int]], source, min_gap: float) -> List[List[int]]:
     """Merge proposed parts until every multi-member part has a P95 barcode gap of at least
@@ -89,10 +92,11 @@ def gap_checked_split(clusters: Dict[str, List[str]], source, min_split: float, 
 
 
 def place_singletons(clusters: Dict[str, List[str]], source, max_lump: float,
-                     margin: float = 0.005) -> Tuple[Dict[str, List[str]], int]:
+                     margin: float = PLACEMENT_MARGIN) -> Tuple[Dict[str, List[str]], int]:
     """Place each singleton in its nearest cluster if the median distance to it is within
     ``max_lump`` and beats the runner-up by ``margin``. Decisions are made against the clusters
-    as they stand, so placements do not chain."""
+    as they stand, so placements do not chain. The source's near lists must reach
+    ``max_lump + margin`` for the runner-up to be seen."""
     index = source.index
     multi = {cid: [index[h] for h in m] for cid, m in clusters.items() if len(m) > 1}
     cluster_at = {i: cid for cid, positions in multi.items() for i in positions}

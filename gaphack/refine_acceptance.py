@@ -18,16 +18,20 @@ from typing import Dict, Iterable, List, Optional, Set
 import numpy as np
 
 OBJECTIVE_PERCENTILES = (90, 95, 100)
-# Inter-cluster distance used beyond the nearest neighbour, or when there is none
-GAP_CAP = 0.02
 TOLERANCE = 1e-9
 
 
 class LocalGapObjective:
-    """Whole-set local-gap objective over a distance source (``index``, ``near``, ``submatrix``)."""
+    """Whole-set local-gap objective over a distance source (``index``, ``near``, ``submatrix``).
 
-    def __init__(self, source):
+    Inter-cluster distances count up to ``gap_cap`` (gapHACk's max_lump), which is also the value
+    used when a cluster has no neighbour. A neighbour farther than the cap cannot change the
+    objective, so the source's near lists need only reach the cap.
+    """
+
+    def __init__(self, source, gap_cap: float = 0.02):
         self.source = source
+        self.gap_cap = gap_cap
         self.cluster_of: Dict[int, str] = {}
 
     def bind(self, clusters: Dict[str, List[str]]) -> None:
@@ -73,8 +77,8 @@ class LocalGapObjective:
         total = 0.0
         for p in OBJECTIVE_PERCENTILES:
             intra_upper = float(np.percentile(intra, p)) if intra.size else 0.0
-            inter_lower = min((float(np.percentile(d, 100 - p)) for d in inter), default=GAP_CAP)
-            total += min(inter_lower, GAP_CAP) - intra_upper
+            inter_lower = min((float(np.percentile(d, 100 - p)) for d in inter), default=self.gap_cap)
+            total += min(inter_lower, self.gap_cap) - intra_upper
         return total
 
     def delta(self, clusters: Dict[str, List[str]], inputs: Set[str],
@@ -111,7 +115,7 @@ class LocalGapObjective:
 class AcceptanceRule:
     """``all``, ``improve`` or ``hybrid:N``."""
 
-    def __init__(self, spec: str, source=None):
+    def __init__(self, spec: str, source=None, gap_cap: float = 0.02):
         self.spec = spec
         self.explore_iterations = 0
         if spec == "all":
@@ -125,7 +129,7 @@ class AcceptanceRule:
             raise ValueError(f"Unknown acceptance rule {spec!r} (use all, improve or hybrid:N)")
         if self.improve and source is None:
             raise ValueError(f"Acceptance rule {spec!r} needs a whole-set distance source")
-        self.objective = LocalGapObjective(source) if self.improve else None
+        self.objective = LocalGapObjective(source, gap_cap) if self.improve else None
         self.iteration = 0
         self.conflicted: Set[str] = set()
         self.stats: Dict[int, Dict[str, int]] = {}

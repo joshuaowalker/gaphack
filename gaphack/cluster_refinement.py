@@ -1627,13 +1627,17 @@ def refine_clusters(
     owns_store = store is None and needs_store
     if owns_store:
         from .refine_distances import build_distance_store
+        from .refine_final import PLACEMENT_MARGIN
         by_header = dict(zip(headers, sequences))  # input clusters may share a sequence
-        store = build_distance_store(list(by_header), list(by_header.values()), hp_normalize_min_length,
+        # The objective ignores neighbours beyond max_lump; placement looks a margin further
+        store = build_distance_store(list(by_header), list(by_header.values()),
+                                     radius=max_lump + PLACEMENT_MARGIN,
+                                     hp_normalize_min_length=hp_normalize_min_length,
                                      cache_directory=config.distance_cache)
     acceptance = None
     if config.accept != "all":
         from .refine_acceptance import AcceptanceRule
-        acceptance = AcceptanceRule(config.accept, store)
+        acceptance = AcceptanceRule(config.accept, store, gap_cap=max_lump)
 
     try:
         # Run iterative refinement
