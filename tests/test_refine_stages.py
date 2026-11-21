@@ -1,0 +1,252 @@
+"""Tests for gaphack-refine's context-free distances, acceptance rules and final stages."""
+import random
+import shutil
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from gaphack.refine_acceptance import AcceptanceRule, LocalGapObjective
+from gaphack.refine_distances import PairwiseDistanceStore, _PairTable
+from gaphack.refine_final import consolidate_parts, place_singletons
+
+
+class MatrixSource:
+    """A distance source over a fixed matrix."""
+
+    def __init__(self, matrix, headers, radius=0.05, length=500):
+        self.matrix = np.asarray(matrix, dtype=float)
+        self.index = {h: i for i, h in enumerate(headers)}
+        self.length = length
+        self.near = [np.array([j for j in np.flatnonzero(row <= radius) if j != i])
+                     for i, row in enumerate(self.matrix)]
+
+    def submatrix(self, rows, cols=None):
+        cols = rows if cols is None else cols
+        return self.matrix[np.ix_(rows, cols)]
+
+
+def blocks(sizes, within, between):
+    """Headers and a matrix with `within` inside each block and `between` across blocks."""
+    n = sum(sizes)
+    matrix = np.full((n, n), between, dtype=float)
+    start = 0
+    for size in sizes:
+        matrix[start:start + size, start:start + size] = within
+        start += size
+    np.fill_diagonal(matrix, 0.0)
+    return [f"s{i}" for i in range(n)], matrix
+
+
+class TestPairTable:
+    def test_matches_a_dict_through_growth(self):
+        rng = np.random.default_rng(0)
+        table = _PairTable(capacity=16)
+        expected = {}
+        for _ in range(12):
+            keys = np.unique(rng.integers(1, 2 ** 62, 900, dtype=np.uint64))
+            keys = np.array([k for k in keys.tolist() if k not in expected], dtype=np.uint64)
+            values = rng.random(len(keys))
+            table.put(keys, values)
+            expected.update(zip(keys.tolist(), values.tolist()))
+        all_keys = np.array(list(expected), dtype=np.uint64)
+        got, found = table.get(all_keys)
+        assert found.all()
+        assert got.tolist() == list(expected.values())
+        assert table.size == len(expected)
+
+    def test_missing_keys_and_nan_values(self):
+        table = _PairTable()
+        table.put(np.array([5, 9], dtype=np.uint64), np.array([np.nan, 0.25]))
+        got, found = table.get(np.array([5, 9, 7], dtype=np.uint64))
+        assert found.tolist() == [True, True, False]
+        assert np.isnan(got[0]) and got[1] == 0.25
+
+
+BASE = ("ATGCGTACGTTAGCCTAGGATCCGATTACGGCATCGATCGGATTCCAGTACGATCGATGCTAGCTAGGCTAACGTAGCTTAGGCAT"
+        "CGGATCGATTAGCTACGATCGGCTAGCTTAGGATCGCATGCATCGATTCGGATAGCTAGCATCGGATCGATATCGGCTAGCTAGC")
+
+
+def mutated(position):
+    s = list(BASE)
+    s[position] = "A" if s[position] != "A" else "C"
+    return "".join(s)
+
+
+class TestPairwiseDistanceStore:
+    def test_identical_sequences_share_a_row(self):
+        store = PairwiseDistanceStore(["a", "b", "c"], [BASE, BASE.lower(), mutated(40)], workers=1)
+        try:
+            assert store.n_rows == 2
+            matrix = store.submatrix([0, 1, 2])
+            assert matrix[0, 1] == 0.0
+            assert matrix[0, 2] == matrix[1, 2] == pytest.approx(1 / len(BASE))
+            assert store.computed == 1
+        finally:
+            store.close()
+
+    def test_distances_do_not_depend_on_input_order(self):
+        seqs = {f"h{i}": mutated(20 + 7 * i) for i in range(5)}
+        headers = list(seqs)
+        shuffled = headers[::-1]
+        one = PairwiseDistanceStore(headers, [seqs[h] for h in headers], workers=1)
+        two = PairwiseDistanceStore(shuffled, [seqs[h] for h in shuffled], workers=1)
+        try:
+            assert one.fingerprint() == two.fingerprint()
+            a = one.submatrix([one.index[h] for h in headers])
+            b = two.submatrix([two.index[h] for h in headers])
+            assert np.array_equal(a, b)
+            assert np.array_equal(a, a.T)
+        finally:
+            one.close()
+            two.close()
+
+    @pytest.mark.skipif(shutil.which("vsearch") is None, reason="vsearch not installed")
+    def test_near_lists_and_cache_round_trip(self, tmp_path):
+        seqs = [BASE, mutated(30), mutated(60), BASE]
+        headers = ["a", "b", "c", "d"]
+        store = PairwiseDistanceStore(headers, seqs, workers=1)
+        try:
+            store.build_near()
+            assert sorted(store.near[0].tolist()) == [1, 2, 3]   # includes its identical twin
+            path = store.save(tmp_path)
+            assert path.exists()
+            pairs = store.computed
+        finally:
+            store.close()
+        again = PairwiseDistanceStore(headers[::-1], seqs[::-1], workers=1)
+        try:
+            assert again.load(tmp_path)
+            assert sorted(again.near[again.index["a"]].tolist()) == sorted(
+                again.index[h] for h in ("b", "c", "d"))
+            again.submatrix([0, 1, 2, 3])
+            assert again.computed == 0 and pairs > 0
+        finally:
+            again.close()
+
+
+class TestAcceptance:
+    def test_unknown_rule(self):
+        with pytest.raises(ValueError):
+            AcceptanceRule("sometimes", MatrixSource(np.zeros((1, 1)), ["a"]))
+
+    def test_improve_needs_a_source(self):
+        with pytest.raises(ValueError):
+            AcceptanceRule("improve")
+
+    def test_objective_prefers_the_true_blocks(self):
+        headers, matrix = blocks([4, 4], within=0.002, between=0.03)
+        source = MatrixSource(matrix, headers)
+        objective = LocalGapObjective(source)
+        wrong = {"x": headers[:2] + headers[4:6], "y": headers[2:4] + headers[6:]}
+        objective.bind(wrong)
+        right = {"a": headers[:4], "b": headers[4:]}
+        assert objective.delta(wrong, {"x", "y"}, right) > 0
+
+    def test_hybrid_explores_then_rejects_a_worse_result(self):
+        headers, matrix = blocks([4, 4], within=0.002, between=0.03)
+        source = MatrixSource(matrix, headers)
+        rule = AcceptanceRule("hybrid:1", source)
+        good = {"a": headers[:4], "b": headers[4:]}
+        bad = {"x": headers[:2] + headers[4:6], "y": headers[2:4] + headers[6:]}
+
+        rule.begin_iteration(1, good)
+        assert rule.decide(good, {"a", "b"}, bad) is True      # exploration keeps anything
+
+        rule.begin_iteration(2, good)
+        assert rule.decide(good, {"a", "b"}, bad) is False
+        assert rule.stats[2]["rejected"] == 1
+
+    def test_commit_keeps_later_decisions_consistent(self):
+        headers, matrix = blocks([3, 3, 3], within=0.002, between=0.015)
+        source = MatrixSource(matrix, headers)
+        objective = LocalGapObjective(source)
+        clusters = {"a": headers[:3], "b": headers[3:6], "c": headers[6:]}
+        objective.bind(clusters)
+        outputs = {"m": headers[:6]}
+        objective.commit({"a", "b"}, outputs, clusters)
+        updated = {"m": headers[:6], "c": headers[6:]}
+        fresh = LocalGapObjective(source)
+        fresh.bind(updated)
+        assert objective.cluster_of == fresh.cluster_of
+
+    def test_result_resolving_a_conflict_is_always_kept(self):
+        headers, matrix = blocks([4, 4], within=0.002, between=0.03)
+        source = MatrixSource(matrix, headers)
+        rule = AcceptanceRule("improve", source)
+        clusters = {"a": headers[:4], "b": headers[3:]}      # s3 is in both
+        rule.begin_iteration(1, clusters)
+        assert rule.decide(clusters, {"a", "b"}, {"m": headers}) is True
+
+
+class TestFinalStages:
+    def test_clean_gap_stays_split(self):
+        headers, matrix = blocks([5, 5], within=0.002, between=0.02)
+        source = MatrixSource(matrix, headers)
+        parts = consolidate_parts([list(range(5)), list(range(5, 10))], source, min_gap=0.002)
+        assert sorted(map(sorted, parts)) == [list(range(5)), list(range(5, 10))]
+
+    def test_parts_without_a_gap_merge(self):
+        headers, matrix = blocks([5, 5], within=0.01, between=0.01)
+        source = MatrixSource(matrix, headers)
+        parts = consolidate_parts([list(range(5)), list(range(5, 10))], source, min_gap=0.002)
+        assert len(parts) == 1 and sorted(parts[0]) == list(range(10))
+
+    def test_all_singleton_proposal_stays_whole(self):
+        headers, matrix = blocks([4], within=0.01, between=0.01)
+        source = MatrixSource(matrix, headers)
+        parts = consolidate_parts([[0], [1], [2], [3]], source, min_gap=0.002)
+        assert len(parts) == 1 and sorted(parts[0]) == [0, 1, 2, 3]
+
+    def test_singletons_return_to_the_nearest_part(self):
+        headers, matrix = blocks([3, 3, 1], within=0.002, between=0.03)
+        matrix[6, :3] = matrix[:3, 6] = 0.004
+        source = MatrixSource(matrix, headers)
+        parts = consolidate_parts([[0, 1, 2], [3, 4, 5], [6]], source, min_gap=0.002)
+        assert sorted(map(sorted, parts)) == [[0, 1, 2, 6], [3, 4, 5]]
+
+    def test_placement_needs_a_clear_nearest_cluster(self):
+        headers, matrix = blocks([3, 3, 1, 1], within=0.002, between=0.04)
+        matrix[6, :3] = matrix[:3, 6] = 0.005                 # clearly nearest to the first
+        matrix[7, :3] = matrix[:3, 7] = 0.006                 # a near-tie between both
+        matrix[7, 3:6] = matrix[3:6, 7] = 0.007
+        source = MatrixSource(matrix, headers)
+        clusters = {"a": headers[:3], "b": headers[3:6], "s": [headers[6]], "t": [headers[7]]}
+        placed, count = place_singletons(clusters, source, max_lump=0.02, margin=0.005)
+        assert count == 1
+        assert sorted(placed["a"]) == sorted(headers[:3] + [headers[6]])
+        assert placed["t"] == [headers[7]] and "s" not in placed
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(shutil.which("vsearch") is None, reason="vsearch not installed")
+class TestContextFreeRefinement:
+    @staticmethod
+    def _load():
+        from gaphack.utils import load_sequences_from_fasta
+        fasta = Path(__file__).parent.parent / "examples" / "data" / "collybia_nuda_test.fasta"
+        sequences, headers, _ = load_sequences_from_fasta(str(fasta))
+        return sequences, headers
+
+    @staticmethod
+    def _refine(sequences, headers, start, tmp=None):
+        from gaphack.cluster_refinement import RefinementConfig, refine_clusters
+        config = RefinementConfig(close_threshold=0.02, max_iterations=20, search_method="vsearch",
+                                  distance_method="affine", accept="hybrid:3", split_pass=True,
+                                  placement=True, distance_cache=tmp)
+        return refine_clusters(all_clusters=start, sequences=sequences, headers=headers,
+                               min_split=0.005, max_lump=0.02, target_percentile=95, config=config)
+
+    def test_converges_keeps_every_sequence_and_is_repeatable(self, tmp_path):
+        sequences, headers = self._load()
+        half = len(headers) // 2
+        start = {"start_a": headers[:half], "start_b": headers[half:]}
+        refined, info = self._refine(sequences, headers, start, tmp_path)
+        assert sorted(h for m in refined.values() for h in m) == sorted(headers)
+        assert info.summary_stats["convergence_reason"] == "ami_convergence"
+        assert info.summary_stats["acceptance"]["rule"] == "hybrid:3"
+        assert "split_pass" in info.summary_stats["final_stages"]
+        assert list(tmp_path.glob("refine_distances_*.npz"))
+
+        again, _ = self._refine(sequences, headers, start, tmp_path)
+        assert {frozenset(m) for m in again.values()} == {frozenset(m) for m in refined.values()}
