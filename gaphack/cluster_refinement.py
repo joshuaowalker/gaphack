@@ -1655,6 +1655,14 @@ def refine_clusters(
                                      radius=max_lump + PLACEMENT_MARGIN,
                                      hp_normalize_min_length=hp_normalize_min_length,
                                      cache_directory=config.distance_cache)
+    # Store distances are whole mismatches / length, so min_split is applied in whole mismatches
+    store_min_split = min_split
+    fast_merge_mismatches = None
+    if store is not None:
+        from .refine_distances import fast_merge_threshold
+        store_min_split, fast_merge_mismatches = fast_merge_threshold(min_split, store.length)
+        logger.info(f"Fast merge up to {fast_merge_mismatches} mismatches "
+                    f"(min_split {min_split}, length {store.length})")
     acceptance = None
     if config.accept != "all":
         from .refine_acceptance import AcceptanceRule
@@ -1666,7 +1674,7 @@ def refine_clusters(
             all_clusters=all_clusters,
             sequences=sequences,
             headers=headers,
-            min_split=min_split,
+            min_split=store_min_split if config.distance_method == "affine" else min_split,
             max_lump=max_lump,
             target_percentile=target_percentile,
             close_threshold=close_threshold,
@@ -1687,13 +1695,15 @@ def refine_clusters(
         )
         if acceptance is not None:
             tracking_info.summary_stats["acceptance"] = {"rule": acceptance.spec, "per_iteration": acceptance.stats}
+        if fast_merge_mismatches is not None:
+            tracking_info.summary_stats["fast_merge_mismatches"] = fast_merge_mismatches
 
         if config.split_pass or config.placement:
             from .refine_final import gap_checked_split, place_singletons
             final_stats: Dict[str, object] = {"clusters_refined": len(final_clusters)}
             if config.split_pass:
                 final_clusters, final_stats["split_pass"] = gap_checked_split(
-                    final_clusters, store, min_split, max_lump, target_percentile, tie_break_epsilon,
+                    final_clusters, store, store_min_split, max_lump, target_percentile, tie_break_epsilon,
                     cluster_id_generator, max_size=config.max_full_gaphack_size)
                 logger.info(f"Split pass: {final_stats['split_pass']}")
             if config.placement:

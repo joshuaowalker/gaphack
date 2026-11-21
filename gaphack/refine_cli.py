@@ -272,6 +272,9 @@ def generate_refinement_summary(
     lines.append("Algorithm Parameters")
     lines.append("-" * 60)
     lines.append(f"min_split: {parameters['min_split']}")
+    fast_merge = refinement_info.summary_stats.get('fast_merge_mismatches') if refinement_info else None
+    if fast_merge is not None:
+        lines.append(f"fast merge: up to {fast_merge} mismatches")
     lines.append(f"max_lump: {parameters['max_lump']}")
     lines.append(f"target_percentile: {parameters['target_percentile']}")
     lines.append(f"gap_method: {parameters.get('gap_method', 'global')}")

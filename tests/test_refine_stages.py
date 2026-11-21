@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 from gaphack.refine_acceptance import AcceptanceRule, LocalGapObjective
-from gaphack.refine_distances import PairwiseDistanceStore, _PairTable
+from gaphack.refine_distances import PairwiseDistanceStore, _PairTable, fast_merge_threshold
 from gaphack.refine_final import consolidate_parts, place_singletons
 
 
@@ -124,6 +124,21 @@ class TestPairwiseDistanceStore:
             assert again.computed == 0 and pairs > 0
         finally:
             again.close()
+
+
+class TestFastMergeThreshold:
+    @pytest.mark.parametrize("length", [582, 600, 609, 617])
+    def test_same_cutoff_across_nearby_lengths(self, length):
+        threshold, mismatches = fast_merge_threshold(0.005, length)
+        assert mismatches == 3
+        assert 3 / length < threshold < 4 / length
+
+    def test_rounds_to_nearest_mismatch(self):
+        assert fast_merge_threshold(0.005, 480)[1] == 2
+        assert fast_merge_threshold(0.005, 720)[1] == 4
+
+    def test_zero_min_split_merges_nothing_extra(self):
+        assert fast_merge_threshold(0.0, 600) == (0.0, 0)
 
 
 class TestAcceptance:
