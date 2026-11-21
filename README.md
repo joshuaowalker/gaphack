@@ -72,7 +72,9 @@ This workflow is useful for taxonomic investigations, quality control, or detail
 
 ### Iterative Refinement (`gaphack-refine`)
 - **Neighborhood-based Refinement**: Iteratively refines cluster boundaries using proximity graphs
-- **MSA-based Distances**: Consistent alignment for all sequences within each refinement scope
+- **Context-free Distances**: Affine pairwise alignment, so a pair's distance does not depend on which sequences share its scope or on input order
+- **Guaranteed Stopping Point**: After a few exploratory iterations, a scope's result is kept only if it improves one whole-set objective
+- **Final Stages**: A gap-checked split pass, then placement of singletons into a clearly nearest cluster
 - **Convergence Detection**: AMI-based convergence tracking to detect stable clustering states
 - **Iteration Checkpointing**: Saves state every N iterations for long-running jobs
 - **Auto-resume**: Automatically detects and resumes from saved checkpoints
@@ -139,9 +141,9 @@ gapHACk runs these programs, which pip does not install; they must be on your `P
 
 | Program | Needed for |
 |---------|------------|
-| [SPOA](https://github.com/rvaser/spoa) | All distance calculations (multiple sequence alignment) |
+| [SPOA](https://github.com/rvaser/spoa) | Distance calculations (multiple sequence alignment), except in `gaphack-refine` with its default `--distance affine` |
 | [BLAST+](https://blast.ncbi.nlm.nih.gov/doc/blast-help/downloadblastdata.html) (`makeblastdb`, `blastn`) | `gaphack-refine` with the default `--search-method blast` |
-| [vsearch](https://github.com/torognes/vsearch) | `gaphack-refine --search-method vsearch` |
+| [vsearch](https://github.com/torognes/vsearch) | `gaphack-refine` with its default `--distance affine`, and `--search-method vsearch` |
 
 For example, `conda install -c bioconda spoa blast vsearch`, or on Debian/Ubuntu
 `sudo apt-get install spoa ncbi-blast+ vsearch`.
@@ -264,12 +266,26 @@ gaphack-refine --input-dir clusters/ \
 
 #### Key Features
 
-##### MSA-based Distance Calculation
+##### Context-free Distances
 
-gaphack-refine uses SPOA (Partial Order Alignment) to create a multiple sequence alignment for each refinement scope. This provides:
-- **Consistent distances**: All sequences within a scope share the same alignment context
-- **Biological accuracy**: Alignment-based distances better reflect evolutionary relationships
-- **Computational efficiency**: One MSA + fast scoring vs. many pairwise alignments
+By default (`--distance affine`), gaphack-refine scores each pair with an affine-gap pairwise alignment with free end gaps, using the same adjusted-identity scoring as the rest of gapHACk:
+- **A pair's distance depends only on the two sequences**, not on which other sequences share a scope
+- **Results do not depend on input order**
+- **Only the pairs refinement needs are aligned** (about 2% of all pairs on a 21,839-sequence set), and `--distance-cache DIR` reuses them across runs
+
+`--distance spoa` uses a SPOA multiple alignment for each scope instead.
+
+##### Acceptance and Final Stages
+
+Each iteration re-clusters many overlapping scopes, and gapHACk's answer for a set of sequences depends on which neighbors share its scope, so simply applying every result can cycle forever. `--accept hybrid:3` (the default) applies every result for three iterations, then keeps a result only if it raises the local barcode gap summed over all clusters, so refinement reaches a stable state. `--accept improve` skips the exploratory iterations and `--accept all` applies every result.
+
+After refinement, two final stages run:
+- **Split pass** (`--no-split-pass` to skip): re-clusters each cluster alone and keeps a split only if its parts are separated by a real P95 barcode gap. This recovers species that one scope-wide threshold kept together.
+- **Singleton placement** (`--no-placement` to skip): moves a singleton into its nearest cluster when it is within `--max-lump` and clearly closer to that cluster than to any other.
+
+To run the previous algorithm: `--distance spoa --accept all --no-split-pass --no-placement`.
+
+Refinement scopes default to the global gap (`--gap-method global`), while `gaphack` defaults to the local gap. On test sets of 4,610 sequences and up, the global gap agreed better with supertree clades and curated names during refinement.
 
 ##### Iteration Checkpointing and Auto-Resume
 
