@@ -7,11 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.8.0] - Unreleased
 
+### Added
+- **`gaphack-refine --set-aside-partials [FRACTION]`** (off by default): leaves sequences
+  shorter than FRACTION of the median length (default 0.75) out of refinement, then places
+  each in its clearly nearest cluster using distances over the pair's own overlap. A partial
+  without a clear nearest cluster stays a singleton. Decisions are written to
+  `partial_placements.tsv`.
+
 ### Changed
 - **gaphack-refine uses context-free distances by default** (`--distance affine`): affine
   pairwise alignments, computed on demand and kept in a sparse cache (`--distance-cache`),
   for scopes, medoids and the proximity graph. Results no longer depend on input order.
   Needs vsearch. `--distance spoa` keeps the per-scope SPOA alignments.
+- **gaphack-refine applies `--min-split` in whole mismatches** with `--distance affine`:
+  `min_split x median length` is rounded to a whole number of mismatches. Compared directly,
+  the default 0.005 allowed 3 mismatches at a median length of 609 but only 2 at 600 or 582,
+  and that one mismatch changed a 21,839-sequence result from 4,238 to 3,622 clusters. The
+  default now means 3 mismatches for median lengths of 500 to 699 bp.
+- **gaphack-refine's near-neighbor search is much cheaper**: a vsearch self-search proposes
+  candidates instead of aligning exhaustively. On a 21,839-sequence set it takes about 11
+  CPU-minutes and finds 99.89% of the pairs within the search radius.
 - **gaphack-refine now reaches a stable state** (`--accept hybrid:3`): after three
   exploratory iterations, a scope's result is kept only if it raises the whole-set local
   gap. Previously, runs on large sets could cycle until the iteration limit.

@@ -272,6 +272,7 @@ By default (`--distance affine`), gaphack-refine scores each pair with an affine
 - **A pair's distance depends only on the two sequences**, not on which other sequences share a scope
 - **Results do not depend on input order**
 - **Only the pairs refinement needs are aligned** (about 2% of all pairs on a 21,839-sequence set), and `--distance-cache DIR` reuses them across runs
+- **`--min-split` is applied in whole mismatches**: `min_split x median length` is rounded, so the default 0.005 means up to 3 mismatches for median lengths of 500 to 699 bp
 
 `--distance spoa` uses a SPOA multiple alignment for each scope instead.
 
@@ -284,6 +285,10 @@ After refinement, two final stages run:
 - **Singleton placement** (`--no-placement` to skip): moves a singleton into its nearest cluster when it is within `--max-lump` and clearly closer to that cluster than to any other.
 
 To run the previous algorithm: `--distance spoa --accept all --no-split-pass --no-placement`.
+
+##### Partial Sequences
+
+A short sequence covers few of the sites that separate species, so it can bridge species during clustering. `--set-aside-partials` leaves sequences shorter than 75% of the median length (or another fraction, `--set-aside-partials 0.6`) out of refinement, then places each in its clearly nearest cluster, using distances over the pair's own overlap. A partial without a clear nearest cluster stays a singleton, so a short type sequence is not attached to a name on weak evidence. Decisions are written to `partial_placements.tsv`. This is off by default because a length rule can also catch taxa whose full ITS is naturally short.
 
 Refinement scopes default to the global gap (`--gap-method global`), while `gaphack` defaults to the local gap. On test sets of 4,610 sequences and up, the global gap agreed better with supertree clades and curated names during refinement.
 
@@ -552,7 +557,7 @@ This approach is useful for:
 ### Refinement Parameters (gaphack-refine)
 
 - `close_threshold` (required): Distance threshold for finding nearby clusters during refinement
-- `max_iterations` (default: 10): Maximum refinement iterations before stopping
+- `max_iterations` (CLI default: 20, library default: 10): Maximum refinement iterations before stopping
 - `max_scope_size` (default: 300): Maximum sequences for full gapHACk refinement within a single scope
 - `checkpoint_frequency` (default: 0): Checkpoint every N iterations (0=disabled)
 - `knn_neighbors` (default: 20): K for K-NN cluster proximity graph
