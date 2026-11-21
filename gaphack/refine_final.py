@@ -1,0 +1,112 @@
+"""Final stages of gaphack-refine: a gap-checked split pass, then singleton placement.
+
+Global-gap refinement scores each scope with one threshold, so two species with a clean barcode
+gap between them can stay lumped when other clusters in the scope are wider. The split pass
+re-clusters each cluster alone with the local gap and keeps a split only if the parts are
+separated by a real P95 barcode gap.
+
+gapHACk's objective also tends to shed edge members as singletons. Placement returns a singleton
+to its nearest cluster when it is clearly closer to that cluster than to any other.
+
+Both work on context-free distances (see refine_distances).
+"""
+import logging
+from typing import Dict, List, Sequence, Tuple, Union
+
+import numpy as np
+
+from .core import GapOptimizedClustering
+
+logger = logging.getLogger(__name__)
+
+
+def consolidate_parts(parts: Sequence[Sequence[int]], source, min_gap: float) -> List[List[int]]:
+    """Merge proposed parts until every multi-member part has a P95 barcode gap of at least
+    ``min_gap`` to the nearest other part (inter P5 minus the larger intra P95), then return
+    singletons to the nearest remaining part by median distance.
+
+    A proposal with no multi-member part shows no structure to check, so it stays whole.
+    """
+    multi = [list(p) for p in parts if len(p) > 1]
+    single = [p[0] for p in parts if len(p) == 1]
+    if not multi:
+        return [[i for p in parts for i in p]]
+
+    def intra_p95(members: List[int]) -> float:
+        return float(np.nanpercentile(source.submatrix(members)[np.triu_indices(len(members), 1)], 95))
+
+    while len(multi) > 1:
+        worst = None
+        for a in range(len(multi)):
+            for b in range(a + 1, len(multi)):
+                inter = float(np.nanpercentile(source.submatrix(multi[a], multi[b]).ravel(), 5))
+                gap = inter - max(intra_p95(multi[a]), intra_p95(multi[b]))
+                if worst is None or gap < worst[0]:
+                    worst = (gap, a, b)
+        if worst[0] >= min_gap:
+            break
+        _, a, b = worst
+        multi[a] = multi[a] + multi[b]
+        del multi[b]
+    for i in single:
+        nearest = min(range(len(multi)),
+                      key=lambda k: float(np.nanmedian(source.submatrix([i], multi[k]).ravel())))
+        multi[nearest].append(i)
+    return multi
+
+
+def gap_checked_split(clusters: Dict[str, List[str]], source, min_split: float, max_lump: float,
+                      target_percentile: int, tie_break_epsilon: Union[float, str],
+                      cluster_id_generator, min_size: int = 3, max_size: int = 300,
+                      min_gap_quanta: float = 1.0) -> Tuple[Dict[str, List[str]], Dict[str, int]]:
+    """Split clusters whose parts have a P95 gap of at least ``min_gap_quanta`` distance quanta
+    (1 / normalization length). Each cluster is considered alone, so order does not matter."""
+    result = dict(clusters)
+    stats = {"tried": 0, "split": 0}
+    min_gap = min_gap_quanta / source.length - 1e-9
+    index = source.index
+    for cid, members in clusters.items():
+        if not min_size <= len(members) <= max_size:
+            continue
+        positions = [index[h] for h in members]
+        matrix = np.nan_to_num(source.submatrix(positions), nan=1.0)
+        found, singletons, _ = GapOptimizedClustering(
+            min_split=min_split, max_lump=max_lump, target_percentile=target_percentile,
+            show_progress=False, single_process=True, gap_method="local",
+            tie_break_epsilon=tie_break_epsilon,
+        ).cluster(matrix, normalization_length=source.length)
+        stats["tried"] += 1
+        proposal = [[positions[j] for j in part] for part in found] + [[positions[j]] for j in singletons]
+        parts = consolidate_parts(proposal, source, min_gap)
+        if len(parts) < 2:
+            continue
+        header_at = {index[h]: h for h in members}
+        del result[cid]
+        for part in parts:
+            result[cluster_id_generator.next_id()] = [header_at[i] for i in part]
+        stats["split"] += 1
+    return result, stats
+
+
+def place_singletons(clusters: Dict[str, List[str]], source, max_lump: float,
+                     margin: float = 0.005) -> Tuple[Dict[str, List[str]], int]:
+    """Place each singleton in its nearest cluster if the median distance to it is within
+    ``max_lump`` and beats the runner-up by ``margin``. Decisions are made against the clusters
+    as they stand, so placements do not chain."""
+    index = source.index
+    multi = {cid: [index[h] for h in m] for cid, m in clusters.items() if len(m) > 1}
+    cluster_at = {i: cid for cid, positions in multi.items() for i in positions}
+    placed: Dict[str, str] = {}
+    for cid, members in clusters.items():
+        if len(members) != 1:
+            continue
+        position = index[members[0]]
+        candidates = {cluster_at[j] for j in source.near[position].tolist() if j in cluster_at}
+        links = sorted((float(np.nanmedian(source.submatrix([position], multi[k]).ravel())), k)
+                       for k in candidates)
+        if links and links[0][0] <= max_lump and (len(links) == 1 or links[1][0] - links[0][0] >= margin):
+            placed[cid] = links[0][1]
+    result = {cid: list(m) for cid, m in clusters.items() if cid not in placed}
+    for cid, target in placed.items():
+        result[target].extend(clusters[cid])
+    return result, len(placed)

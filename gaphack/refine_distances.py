@@ -1,0 +1,418 @@
+"""Context-free pairwise distances for gaphack-refine.
+
+Refinement re-clusters many small overlapping scopes. With a per-scope SPOA alignment, the
+distance between two sequences depends on which other sequences share the scope and on their
+order. Here a pair's distance depends only on the two sequences: an affine-gap pairwise
+alignment with free end gaps, scored by gaphack's usual MSA path (adjusted-identity metrics,
+adjusted mismatches / whole-set median length).
+
+Pairs are computed on demand and kept in a sparse table, since refinement touches only about
+2% of all pairs. Identical sequences share one row. Rows are in sorted sequence order, so a
+pair is always aligned in the same orientation and a saved cache is independent of input
+order and of headers.
+
+Uses a process pool: call it from a script with a ``__main__`` guard (macOS spawn).
+"""
+import hashlib
+import logging
+import os
+import subprocess
+import tempfile
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Tuple, Union
+
+import numpy as np
+
+logger = logging.getLogger(__name__)
+
+# Match, mismatch, gap open (includes the first gap position), gap extend; end gaps are free
+AFFINE_SCORES = (5, -4, -12, -1)
+# Bump when alignment or scoring changes, so saved caches are not reused
+DISTANCE_VERSION = 1
+# Radius of the near-neighbour lists
+NEAR_RADIUS = 0.05
+# Candidate pairs farther than this by the cheap edlib distance are not aligned
+EDLIB_PREFILTER = 0.08
+
+_FIB = np.uint64(0x9E3779B97F4A7C15)
+
+_worker_sequences: Optional[List[str]] = None
+_worker_length: Optional[int] = None
+_worker_hp: Optional[int] = None
+_worker_aligner = None
+_worker_edlib_params = None
+
+
+def _init_worker(sequences: List[str], length: int, hp_normalize_min_length: int) -> None:
+    global _worker_sequences, _worker_length, _worker_hp, _worker_aligner, _worker_edlib_params
+    from Bio import Align
+    import adjusted_identity as ai
+
+    _worker_sequences, _worker_length, _worker_hp = sequences, length, hp_normalize_min_length
+    aligner = Align.PairwiseAligner()
+    aligner.mode = "global"
+    aligner.match_score, aligner.mismatch_score = AFFINE_SCORES[0], AFFINE_SCORES[1]
+    aligner.open_gap_score, aligner.extend_gap_score = AFFINE_SCORES[2], AFFINE_SCORES[3]
+    aligner.end_gap_score = 0
+    _worker_aligner = aligner
+    _worker_edlib_params = ai.AdjustmentParams(
+        end_skip_distance=0, normalize_homopolymers=True, handle_iupac_overlap=True,
+        normalize_indels=True, max_repeat_motif_length=1,
+        hp_normalize_min_length=hp_normalize_min_length)
+
+
+def _aligned_rows(a: str, b: str) -> Tuple[str, str]:
+    """Best affine alignment of a and b as two gapped strings."""
+    alignment = _worker_aligner.align(a, b)[0]
+    row_a, row_b = [], []
+    pos_a, pos_b = 0, 0
+    for end_a, end_b in zip(alignment.coordinates[0][1:], alignment.coordinates[1][1:]):
+        len_a, len_b = end_a - pos_a, end_b - pos_b
+        if len_a and len_b:
+            row_a.append(a[pos_a:end_a])
+            row_b.append(b[pos_b:end_b])
+        elif len_a:
+            row_a.append(a[pos_a:end_a])
+            row_b.append("-" * len_a)
+        else:
+            row_a.append("-" * len_b)
+            row_b.append(b[pos_b:end_b])
+        pos_a, pos_b = end_a, end_b
+    return "".join(row_a), "".join(row_b)
+
+
+def _affine_chunk(chunk: List[Tuple[int, int]]) -> List[float]:
+    """Normalized distances for (row, row) pairs; NaN when a pair cannot be scored."""
+    from .utils import compute_msa_distance_detailed, replace_terminal_gaps
+
+    out = []
+    for i, j in chunk:
+        a, b = _worker_sequences[i], _worker_sequences[j]
+        row_a, row_b = replace_terminal_gaps(list(_aligned_rows(a, b)))
+        result = compute_msa_distance_detailed(row_a, row_b, len(a), len(b), _worker_length,
+                                               hp_normalize_min_length=_worker_hp)
+        out.append(result.distance_normalized if result.is_valid else float("nan"))
+    return out
+
+
+def _edlib_chunk(chunk: List[Tuple[int, int]]) -> List[float]:
+    """Cheap adjusted-identity (edlib) distances, used only to prefilter candidates."""
+    import adjusted_identity as ai
+
+    return [ai.align_and_score(_worker_sequences[i], _worker_sequences[j],
+                               adjustment_params=_worker_edlib_params).mismatches / _worker_length
+            for i, j in chunk]
+
+
+class _PairTable:
+    """Open-addressing hash table from pair keys (uint64, never 0) to float64, with vectorized
+    lookup and insert. NaN is a legitimate value (a pair that cannot be scored)."""
+
+    def __init__(self, capacity: int = 1 << 16):
+        self._allocate(capacity)
+        self.size = 0
+
+    def _allocate(self, capacity: int) -> None:
+        self.capacity = capacity
+        self.mask = capacity - 1
+        self.shift = np.uint64(64 - int(np.log2(capacity)))
+        self.keys = np.zeros(capacity, dtype=np.uint64)
+        self.values = np.zeros(capacity, dtype=np.float64)
+
+    def _slots(self, keys: np.ndarray) -> np.ndarray:
+        return ((keys * _FIB) >> self.shift).astype(np.int64)
+
+    def get(self, keys: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
+        """Returns (values, found); values are undefined where found is False."""
+        values = np.empty(len(keys), dtype=np.float64)
+        found = np.zeros(len(keys), dtype=bool)
+        slots = self._slots(keys)
+        pending = np.arange(len(keys))
+        while pending.size:
+            at = slots[pending]
+            stored = self.keys[at]
+            hit = stored == keys[pending]
+            values[pending[hit]] = self.values[at[hit]]
+            found[pending[hit]] = True
+            pending = pending[~(hit | (stored == 0))]
+            slots[pending] = (slots[pending] + 1) & self.mask
+        return values, found
+
+    def _insert(self, keys: np.ndarray, values: np.ndarray) -> None:
+        slots = self._slots(keys)
+        pending = np.arange(len(keys))
+        while pending.size:
+            at = slots[pending]
+            free = self.keys[at] == 0
+            taken_slots, first = np.unique(at[free], return_index=True)
+            winners = pending[free][first]
+            self.keys[taken_slots] = keys[winners]
+            self.values[taken_slots] = values[winners]
+            placed = np.zeros(len(keys), dtype=bool)
+            placed[winners] = True
+            pending = pending[~placed[pending]]
+            slots[pending] = (slots[pending] + 1) & self.mask
+
+    def put(self, keys: np.ndarray, values: np.ndarray) -> None:
+        """Insert distinct keys that are not in the table yet."""
+        if not len(keys):
+            return
+        needed = self.size + len(keys)
+        if needed > self.capacity * 0.6:
+            old_keys, old_values = self.items()
+            capacity = self.capacity
+            while needed > capacity * 0.6:
+                capacity *= 2
+            self._allocate(capacity)
+            self._insert(old_keys, old_values)
+        self._insert(keys, values)
+        self.size = needed
+
+    def items(self) -> Tuple[np.ndarray, np.ndarray]:
+        used = self.keys != 0
+        return self.keys[used], self.values[used]
+
+
+class _NearLists:
+    """near[i]: positions of the sequences within NEAR_RADIUS of position i."""
+
+    def __init__(self, store: "PairwiseDistanceStore", by_row: List[np.ndarray]):
+        self._store = store
+        self.by_row = by_row
+
+    def __getitem__(self, i: int) -> np.ndarray:
+        store = self._store
+        row = int(store.row_of[i])
+        near = self.by_row[row]
+        if store.n_rows == store.n:
+            return store.positions_of_single[near]
+        parts = [store.positions_of[r] for r in near.tolist()] + [store.positions_of[row]]
+        merged = np.concatenate(parts)
+        return merged[merged != i]
+
+
+class PairwiseDistanceStore:
+    """Whole-set, context-free distances, computed on demand and cached.
+
+    ``index`` maps a header to its position; ``submatrix`` and ``near`` work on positions.
+    """
+
+    def __init__(self, headers: Sequence[str], sequences: Sequence[str],
+                 hp_normalize_min_length: int = 6, workers: Optional[int] = None):
+        self.headers = list(headers)
+        self.index: Dict[str, int] = {h: i for i, h in enumerate(self.headers)}
+        if len(self.index) != len(self.headers):
+            raise ValueError("Headers must be unique")
+        upper = [s.upper() for s in sequences]
+        self.n = len(upper)
+        self.length = int(np.median([len(s) for s in upper]))
+        self.hp_normalize_min_length = hp_normalize_min_length
+        self.rows: List[str] = sorted(set(upper))
+        self.n_rows = len(self.rows)
+        row_by_sequence = {s: r for r, s in enumerate(self.rows)}
+        self.row_of = np.fromiter((row_by_sequence[s] for s in upper), dtype=np.int64, count=self.n)
+        order = np.argsort(self.row_of, kind="stable")
+        boundaries = np.flatnonzero(np.diff(self.row_of[order])) + 1
+        self.positions_of: List[np.ndarray] = np.split(order, boundaries) if self.n else []
+        self.positions_of_single = order
+        self.workers = workers or os.cpu_count() or 4
+        self._table = _PairTable()
+        self._pool: Optional[ProcessPoolExecutor] = None
+        self.near: Optional[_NearLists] = None
+        self.computed = 0
+
+    # --- computation -------------------------------------------------------------------
+
+    @property
+    def pool(self) -> ProcessPoolExecutor:
+        if self._pool is None:
+            self._pool = ProcessPoolExecutor(
+                self.workers, initializer=_init_worker,
+                initargs=(self.rows, self.length, self.hp_normalize_min_length))
+        return self._pool
+
+    def close(self) -> None:
+        if self._pool is not None:
+            self._pool.shutdown()
+            self._pool = None
+
+    def __getstate__(self):
+        raise TypeError("PairwiseDistanceStore cannot be sent to worker processes")
+
+    def _map(self, function, pairs: List[Tuple[int, int]]) -> np.ndarray:
+        size = max(64, len(pairs) // (self.workers * 8) + 1)
+        chunks = [pairs[k:k + size] for k in range(0, len(pairs), size)]
+        out: List[float] = []
+        for result in self.pool.map(function, chunks):
+            out.extend(result)
+        return np.array(out, dtype=np.float64)
+
+    @staticmethod
+    def _keys(low: np.ndarray, high: np.ndarray) -> np.ndarray:
+        # Row 0 paired with row 0 is never stored, so a stored key is never 0
+        return (low.astype(np.uint64) << np.uint64(32)) | high.astype(np.uint64)
+
+    def _compute(self, keys: np.ndarray) -> None:
+        """keys: distinct keys of pairs of different rows, all missing from the table."""
+        if not len(keys):
+            return
+        low = (keys >> np.uint64(32)).astype(np.int64)
+        high = (keys & np.uint64(0xFFFFFFFF)).astype(np.int64)
+        self._table.put(keys, self._map(_affine_chunk, list(zip(low.tolist(), high.tolist()))))
+        self.computed += len(keys)
+
+    def _row_distances(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+        """Distances between rows a[k] and b[k], computing any that are missing."""
+        low, high = np.minimum(a, b), np.maximum(a, b)
+        keys = self._keys(low, high)
+        values, found = self._table.get(keys)
+        same = low == high
+        values[same] = 0.0
+        found[same] = True
+        if not found.all():
+            self._compute(np.unique(keys[~found]))
+            missing = np.flatnonzero(~found)
+            values[missing] = self._table.get(keys[missing])[0]
+        return values
+
+    def submatrix(self, rows: Sequence[int], cols: Optional[Sequence[int]] = None) -> np.ndarray:
+        """Distances between positions (float64; NaN = cannot be scored)."""
+        r = self.row_of[np.asarray(rows, dtype=np.int64)]
+        c = r if cols is None else self.row_of[np.asarray(cols, dtype=np.int64)]
+        a = np.repeat(r, len(c))
+        b = np.tile(c, len(r))
+        return self._row_distances(a, b).reshape(len(r), len(c))
+
+    def distance(self, i: int, j: int) -> float:
+        a, b = self.row_of[[i]], self.row_of[[j]]
+        return float(self._row_distances(a, b)[0])
+
+    # --- near-neighbour lists ----------------------------------------------------------
+
+    def build_near(self, radius: float = NEAR_RADIUS, vsearch_id: float = 0.9, maxaccepts: int = 200,
+                   maxrejects: int = 0, threads: Optional[int] = None,
+                   prefilter: Optional[float] = EDLIB_PREFILTER) -> int:
+        """Build near lists: a vsearch self-search proposes candidates, a cheap edlib distance
+        drops those clearly too far, and affine distances decide. Returns the candidate count."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fasta = Path(tmp) / "rows.fasta"
+            with open(fasta, "w") as f:
+                for r, s in enumerate(self.rows):
+                    f.write(f">{r}\n{s}\n")
+            hits = Path(tmp) / "hits.tsv"
+            subprocess.run(["vsearch", "--usearch_global", str(fasta), "--db", str(fasta),
+                            "--id", str(vsearch_id), "--maxaccepts", str(maxaccepts),
+                            "--maxrejects", str(maxrejects), "--self", "--userout", str(hits),
+                            "--userfields", "query+target", "--threads", str(threads or self.workers),
+                            "--quiet"], check=True)
+            raw = np.loadtxt(hits, dtype=np.int64, ndmin=2) if hits.stat().st_size else np.empty((0, 2), dtype=np.int64)
+        if not raw.size:
+            self.near = _NearLists(self, [np.empty(0, dtype=np.int64) for _ in self.rows])
+            return 0
+        low, high = np.minimum(raw[:, 0], raw[:, 1]), np.maximum(raw[:, 0], raw[:, 1])
+        distinct = low != high
+        keys = np.unique(self._keys(low[distinct], high[distinct]))
+        n_candidates = len(keys)
+        low = (keys >> np.uint64(32)).astype(np.int64)
+        high = (keys & np.uint64(0xFFFFFFFF)).astype(np.int64)
+        if prefilter is not None and n_candidates:
+            cheap = self._map(_edlib_chunk, list(zip(low.tolist(), high.tolist())))
+            keep = cheap <= prefilter
+            low, high = low[keep], high[keep]
+        distances = self._row_distances(low, high)
+        close = distances <= radius  # NaN compares False
+        self._set_near(low[close], high[close])
+        return n_candidates
+
+    def _set_near(self, low: np.ndarray, high: np.ndarray) -> None:
+        a = np.concatenate([low, high])
+        b = np.concatenate([high, low])
+        order = np.lexsort((b, a))
+        a, b = a[order], b[order]
+        counts = np.bincount(a, minlength=self.n_rows)
+        self.near = _NearLists(self, np.split(b, np.cumsum(counts)[:-1]))
+
+    # --- persistence -------------------------------------------------------------------
+
+    def fingerprint(self, radius: float = NEAR_RADIUS) -> str:
+        h = hashlib.sha256()
+        h.update(repr((DISTANCE_VERSION, AFFINE_SCORES, self.hp_normalize_min_length, self.length,
+                       radius)).encode())
+        for s in self.rows:
+            h.update(s.encode())
+            h.update(b"\n")
+        return h.hexdigest()
+
+    def cache_path(self, directory: Union[str, Path], radius: float = NEAR_RADIUS) -> Path:
+        return Path(directory) / f"refine_distances_{self.fingerprint(radius)[:20]}.npz"
+
+    def save(self, directory: Union[str, Path], radius: float = NEAR_RADIUS) -> Path:
+        directory = Path(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        path = self.cache_path(directory, radius)
+        keys, values = self._table.items()
+        by_row = self.near.by_row if self.near is not None else [np.empty(0, dtype=np.int64)] * self.n_rows
+        lengths = np.array([len(x) for x in by_row], dtype=np.int64)
+        flat = np.concatenate(by_row) if lengths.sum() else np.empty(0, dtype=np.int64)
+        temporary = path.with_name(path.stem + ".tmp.npz")
+        np.savez(temporary, fingerprint=self.fingerprint(radius), keys=keys, values=values,
+                 near_flat=flat, near_lengths=lengths, has_near=self.near is not None)
+        temporary.replace(path)
+        return path
+
+    def load(self, directory: Union[str, Path], radius: float = NEAR_RADIUS) -> bool:
+        """Load a saved cache if it was made for exactly these sequences and settings."""
+        path = self.cache_path(directory, radius)
+        if not path.exists():
+            return False
+        with np.load(path) as saved:
+            if str(saved["fingerprint"]) != self.fingerprint(radius):
+                return False
+            table = _PairTable()
+            table.put(saved["keys"], saved["values"])
+            self._table = table
+            if bool(saved["has_near"]):
+                self.near = _NearLists(self, np.split(saved["near_flat"],
+                                                      np.cumsum(saved["near_lengths"])[:-1]))
+        return True
+
+    def scope_provider(self, headers: Sequence[str]) -> "StoreScopeProvider":
+        return StoreScopeProvider(self, headers)
+
+
+def build_distance_store(headers: Sequence[str], sequences: Sequence[str],
+                         hp_normalize_min_length: int = 6,
+                         cache_directory: Optional[Union[str, Path]] = None,
+                         workers: Optional[int] = None) -> PairwiseDistanceStore:
+    """A store with near-neighbour lists, loaded from a matching saved cache when there is one."""
+    store = PairwiseDistanceStore(headers, sequences, hp_normalize_min_length, workers)
+    if cache_directory is not None and store.load(cache_directory) and store.near is not None:
+        logger.info(f"Loaded pairwise distances from {store.cache_path(cache_directory)}")
+        return store
+    try:
+        candidates = store.build_near()
+    except FileNotFoundError as e:
+        store.close()
+        raise RuntimeError("Context-free distances need vsearch on the PATH. Install it, or use "
+                           "SPOA with no whole-set stages: --distance spoa --accept all "
+                           "--no-split-pass --no-placement") from e
+    logger.info(f"Near-neighbour lists: {candidates} candidate pairs, {store.computed} aligned")
+    if cache_directory is not None:
+        store.save(cache_directory)
+    return store
+
+
+class StoreScopeProvider:
+    """The distances of one refinement scope, sliced from the store."""
+
+    def __init__(self, store: PairwiseDistanceStore, headers: Sequence[str]):
+        self._matrix = store.submatrix([store.index[h] for h in headers])
+        self.n = len(headers)
+        self.normalization_length = store.length
+
+    def build_distance_matrix(self) -> np.ndarray:
+        return self._matrix.copy()
+
+    def get_distance(self, i: int, j: int) -> float:
+        return float(self._matrix[i, j])
