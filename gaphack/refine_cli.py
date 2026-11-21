@@ -281,6 +281,11 @@ def generate_refinement_summary(
     if parameters.get('search_method'):
         lines.append(f"search_method: {parameters['search_method']}")
         lines.append(f"knn_neighbors: {parameters.get('knn_neighbors', 20)}")
+    if parameters.get('distance'):
+        lines.append(f"distance: {parameters['distance']}")
+        lines.append(f"accept: {parameters['accept']}")
+        lines.append(f"split_pass: {parameters['split_pass']}")
+        lines.append(f"placement: {parameters['placement']}")
     lines.append("")
 
     # Iterative Refinement
@@ -544,6 +549,15 @@ Examples:
 """
 
 
+def _accept_rule_type(value: str) -> str:
+    """argparse type for --accept."""
+    from .refine_acceptance import AcceptanceRule
+    try:
+        return AcceptanceRule.parse_check(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(str(e))
+
+
 def main():
     """Main entry point for gaphack-refine CLI."""
     parser = argparse.ArgumentParser(
@@ -561,8 +575,8 @@ def main():
     # Refinement parameters
     parser.add_argument('--close-threshold', type=float, required=True,
                        help='Distance threshold for finding nearby clusters during refinement')
-    parser.add_argument('--max-iterations', type=int, default=10,
-                       help='Maximum refinement iterations before stopping (default: 10)')
+    parser.add_argument('--max-iterations', type=int, default=20,
+                       help='Maximum refinement iterations before stopping (default: 20)')
     parser.add_argument('--random-seed', type=int, default=None,
                        help='Random seed for seed ordering (default: None for random)')
     parser.add_argument('--checkpoint-frequency', type=int, default=1,
@@ -603,6 +617,22 @@ def main():
     # Advanced refinement parameters
     parser.add_argument('--max-scope-size', type=int, default=300,
                        help='Maximum sequences for full gapHACk refinement (default: 300)')
+
+    # Distances, acceptance and final stages
+    parser.add_argument('--distance', choices=['affine', 'spoa'], default='affine',
+                       help='Distances inside refinement scopes: affine (context-free pairwise '
+                            'alignment, needs vsearch) or spoa (an MSA per scope) (default: affine)')
+    parser.add_argument('--accept', type=_accept_rule_type, default='hybrid:3', metavar='RULE',
+                       help='Which scope results to keep: all, improve (only if the whole-set '
+                            'local-gap objective rises), or hybrid:N (all for N iterations, then '
+                            'improve) (default: hybrid:3)')
+    parser.add_argument('--no-split-pass', action='store_true',
+                       help='Skip the final pass that splits clusters holding a real P95 barcode gap')
+    parser.add_argument('--no-placement', action='store_true',
+                       help='Skip the final placement of singletons into their clearly nearest cluster')
+    parser.add_argument('--distance-cache', type=Path, default=None, metavar='DIR',
+                       help='Directory for saved pairwise distances, reused by later runs on the '
+                            'same sequences (default: not saved)')
 
     # Proximity graph parameters
     parser.add_argument('--search-method', choices=['blast', 'vsearch'], default='blast',
@@ -728,7 +758,12 @@ def main():
             max_iterations=args.max_iterations,
             k_neighbors=args.knn_neighbors,
             search_method=args.search_method,
-            random_seed=args.random_seed
+            random_seed=args.random_seed,
+            distance_method=args.distance,
+            accept=args.accept,
+            split_pass=not args.no_split_pass,
+            placement=not args.no_placement,
+            distance_cache=args.distance_cache
         )
 
         refinement_id_generator = ClusterIDGenerator(stage_name="refined", refinement_count=0)
@@ -845,6 +880,10 @@ def main():
             'search_method': args.search_method,
             'knn_neighbors': args.knn_neighbors,
             'max_iterations': args.max_iterations,
+            'distance': args.distance,
+            'accept': args.accept,
+            'split_pass': not args.no_split_pass,
+            'placement': not args.no_placement,
             'renumber': renumber
         }
 
