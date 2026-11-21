@@ -210,6 +210,18 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
 - `search_method` ("blast"): BLAST or vsearch for proximity graph
 - `random_seed`: Seed for randomizing seed order (None = deterministic)
 
+**CLI defaults since 0.8.0** (the `RefinementConfig` library defaults stay on the old algorithm):
+- `refine_distances.py`: context-free affine pairwise distances in a sparse store, with near
+  lists from a vsearch self-search (radius = max_lump + placement margin). Keep this path
+  independent of input order
+- `refine_acceptance.py`: `hybrid:3` accepts everything for 3 iterations, then only strict
+  improvements of the whole-set local gap, which is what makes refinement terminate
+- `refine_final.py`: gap-checked split pass, then singleton placement
+- `refine_partials.py`: opt-in set-aside and placement of partial sequences
+- **`min_split` is applied in whole mismatches** (`fast_merge_threshold`). Store distances are
+  mismatches / median length, so a raw comparison flips at lengths where `min_split x L` is an
+  integer. On the fidelity sets, one mismatch here moves results more than any other setting
+
 ### Result Tracking and Reproducibility
 The `ProcessingStageInfo` dataclass (`refinement_types.py`) provides comprehensive tracking:
 
