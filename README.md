@@ -31,8 +31,7 @@ vsearch --cluster_fast input.fasta --id 0.97 --clusters cluster_
 
 # Step 2: Refine cluster boundaries with gapHACk
 gaphack-refine --input-dir clusters/ \
-               --output-dir refined/ \
-               --close-threshold 0.02
+               --output-dir refined/
 
 # Step 3: Assess quality
 gaphack-analyze refined/latest/*.fasta -o analysis/
@@ -186,7 +185,7 @@ For larger datasets, use the two-stage workflow:
 vsearch --cluster_fast large_dataset.fasta --id 0.97 --clusters cluster_
 
 # Stage 2: Gap-optimized refinement
-gaphack-refine --input-dir clusters/ --output-dir refined/ --close-threshold 0.02
+gaphack-refine --input-dir clusters/ --output-dir refined/
 
 # Stage 3: Quality assessment
 gaphack-analyze refined/latest/*.fasta -o analysis/
@@ -256,8 +255,7 @@ The `gaphack-refine` tool optimizes cluster boundaries through iterative neighbo
 ```bash
 # Refine existing clusters
 gaphack-refine --input-dir clusters/ \
-               --output-dir refined/ \
-               --close-threshold 0.02
+               --output-dir refined/
 ```
 
 **Input Format**: Directory containing one FASTA file per cluster (e.g., `cluster_001.fasta`, `cluster_002.fasta`, etc.)
@@ -272,9 +270,23 @@ By default (`--distance affine`), gaphack-refine scores each pair with an affine
 - **A pair's distance depends only on the two sequences**, not on which other sequences share a scope
 - **Results do not depend on input order**
 - **Only the pairs refinement needs are aligned** (about 2% of all pairs on a 21,839-sequence set), and `--distance-cache DIR` reuses them across runs
-- **`--min-split` is applied in whole mismatches**: `min_split x median length` is rounded, so the default 0.005 means up to 3 mismatches for median lengths of 500 to 699 bp
 
 `--distance spoa` uses a SPOA multiple alignment for each scope instead.
+
+##### Thresholds in Mismatches
+
+gaphack-refine sets its distance thresholds as whole numbers of mismatches, because its distances are mismatches divided by the median length and a fractional threshold can land on a different count at nearby lengths.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--min-split-mismatches` | 3 | Sequences this close merge before the gap search |
+| `--max-lump-mismatches` | 12 | Clusters farther apart are never merged |
+| `--close-mismatches` | `--max-lump-mismatches` | Clusters within this distance are found as neighbors |
+| `--placement-margin-mismatches` | 3 | How much closer a singleton must be to its nearest cluster than to the runner-up |
+
+These defaults are for full ITS (median lengths of 500 to 699 bp). At other median lengths they scale with length and a warning asks you to set counts for that locus. Counts you give are used as they are. `--set-aside-partials` applies the max-lump threshold as a proportion, because a partial's distances are measured over its own overlap.
+
+These options replace `--min-split` and `--max-lump` in gaphack-refine. `--close-threshold` still works but is deprecated: it is rounded to mismatches at the median length and is never below `--max-lump-mismatches`. The other gapHACk tools still use fractions.
 
 ##### Acceptance and Final Stages
 
@@ -282,9 +294,9 @@ Each iteration re-clusters many overlapping scopes, and gapHACk's answer for a s
 
 After refinement, two final stages run:
 - **Split pass** (`--no-split-pass` to skip): re-clusters each cluster alone and keeps a split only if its parts are separated by a real P95 barcode gap. This recovers species that one scope-wide threshold kept together.
-- **Singleton placement** (`--no-placement` to skip): moves a singleton into its nearest cluster when it is within `--max-lump` and clearly closer to that cluster than to any other.
+- **Singleton placement** (`--no-placement` to skip): moves a singleton into its nearest cluster when it is within `--max-lump-mismatches` and clearly closer to that cluster than to any other.
 
-To run the previous algorithm: `--distance spoa --accept all --no-split-pass --no-placement`.
+To run the previous algorithm: `--distance spoa --accept all --no-split-pass --no-placement`. Its thresholds are still whole numbers of mismatches, applied at each scope's median length.
 
 ##### Partial Sequences
 
@@ -300,14 +312,12 @@ For long-running refinement jobs, checkpointing allows you to save progress and 
 # Enable checkpointing (save state every iteration)
 gaphack-refine --input-dir clusters/ \
                --output-dir refined/ \
-               --close-threshold 0.02 \
                --checkpoint-frequency 1
 
 # Auto-resume from saved checkpoint
 # (automatically detects state.json in input directory)
 gaphack-refine --input-dir refined/latest/ \
-               --output-dir refined_continued/ \
-               --close-threshold 0.02
+               --output-dir refined_continued/
 ```
 
 Checkpoints include:
@@ -331,20 +341,17 @@ Refinement continues until AMI ≈ 1.0 (no changes) or maximum iterations reache
 # Custom convergence parameters
 gaphack-refine --input-dir clusters/ \
                --output-dir refined/ \
-               --close-threshold 0.02 \
                --max-iterations 20 \
                --max-scope-size 500
 
 # Deterministic seed ordering for reproducibility
 gaphack-refine --input-dir clusters/ \
                --output-dir refined/ \
-               --close-threshold 0.02 \
                --random-seed 42
 
 # Use vsearch instead of BLAST for proximity graph
 gaphack-refine --input-dir clusters/ \
                --output-dir refined/ \
-               --close-threshold 0.02 \
                --search-method vsearch
 ```
 

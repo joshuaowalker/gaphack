@@ -787,7 +787,9 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
                                               return_distance_data: bool = False,
                                               hp_normalize_min_length: int = 6,
                                               tie_break_epsilon: Union[float, str] = "auto",
-                                              distance_store=None) -> Tuple[Dict[str, List[str]], Dict]:
+                                              distance_store=None,
+                                              thresholds=None
+                                              ) -> Tuple[Dict[str, List[str]], Dict]:
     """Apply full gapHACk clustering to a scope of sequences, returning clusters and metadata.
 
     Args:
@@ -803,6 +805,8 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
         return_distance_data: If True, include distance matrix in metadata for reuse (default: False)
         distance_store: Optional PairwiseDistanceStore; if given, the scope's distances come
             from it instead of a per-scope SPOA MSA
+        thresholds: Optional ResolvedThresholds. If given, its mismatch counts replace
+            min_split and max_lump at the scope's normalization length
 
     Returns:
         Tuple of (cluster_dict, metadata_dict) where metadata includes gap_size and
@@ -815,6 +819,9 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
         from .distance_providers import MSACachedDistanceProvider
         msa_provider = MSACachedDistanceProvider(scope_sequences, scope_headers,
                                                  hp_normalize_min_length=hp_normalize_min_length)
+
+    if thresholds is not None:
+        min_split, max_lump = thresholds.scope_cutoffs(msa_provider.normalization_length)
 
     # Build distance matrix from MSA
     distance_matrix = msa_provider.build_distance_matrix()
@@ -1007,7 +1014,7 @@ def iterative_refinement(
     all_clusters: Dict[str, List[str]],
     sequences: List[str],
     headers: List[str],
-    min_split: float,
+    min_split: Optional[float],
     max_lump: float,
     target_percentile: int,
     close_threshold: float,
@@ -1024,7 +1031,8 @@ def iterative_refinement(
     hp_normalize_min_length: int = 6,
     tie_break_epsilon: Union[float, str] = "auto",
     distance_store=None,
-    acceptance=None
+    acceptance=None,
+    thresholds=None
 ) -> Tuple[Dict[str, List[str]], 'ProcessingStageInfo']:
     """Iteratively refine clusters using neighborhood-based seeding.
 
@@ -1266,7 +1274,8 @@ def iterative_refinement(
                 return_distance_data=True,
                 hp_normalize_min_length=hp_normalize_min_length,
                 tie_break_epsilon=tie_break_epsilon,
-                distance_store=distance_store
+                distance_store=distance_store,
+                thresholds=thresholds
             )
 
             # Compute convergence metrics for output clusters using scope distance matrix
@@ -1564,8 +1573,8 @@ def refine_clusters(
     all_clusters: Dict[str, List[str]],
     sequences: List[str],
     headers: List[str],
-    min_split: float,
-    max_lump: float,
+    min_split: Optional[float],
+    max_lump: Optional[float],
     target_percentile: int,
     config: Optional[RefinementConfig] = None,
     cluster_id_generator=None,
@@ -1578,7 +1587,8 @@ def refine_clusters(
     alpha: float = 0.0,
     hp_normalize_min_length: int = 6,
     tie_break_epsilon: Union[float, str] = "auto",
-    distance_store=None
+    distance_store=None,
+    thresholds=None
 ) -> Tuple[Dict[str, List[str]], 'ProcessingStageInfo']:
     """Iteratively refine clusters using neighborhood-based approach.
 
@@ -1588,8 +1598,8 @@ def refine_clusters(
         all_clusters: Current cluster dictionary
         sequences: Full sequence list
         headers: Full header list (indices must match sequences)
-        min_split: Minimum distance to split clusters
-        max_lump: Maximum distance to lump clusters
+        min_split: Minimum distance to split clusters, as a fraction (None with thresholds)
+        max_lump: Maximum distance to lump clusters, as a fraction (None with thresholds)
         target_percentile: Percentile for gap optimization
         config: Configuration for refinement parameters
         cluster_id_generator: Optional cluster ID generator
@@ -1603,12 +1613,19 @@ def refine_clusters(
               Score = local_gap / (num_clusters^alpha)
         distance_store: Optional ready PairwiseDistanceStore (with near lists). If omitted and
               the config needs one, it is built here and closed afterwards.
+        thresholds: Optional MismatchThresholds (see refine_thresholds). Replaces min_split,
+              max_lump and config.close_threshold with whole mismatch counts.
 
     Returns:
         Tuple of (refined_clusters, tracking_info)
     """
     if config is None:
         config = RefinementConfig()
+    if thresholds is None:
+        if min_split is None or max_lump is None:
+            raise ValueError("Give thresholds, or both min_split and max_lump")
+    elif min_split is not None or max_lump is not None or config.close_threshold is not None:
+        raise ValueError("Give thresholds or fractional cutoffs, not both")
 
     from .refinement_types import ClusterIDGenerator
     if cluster_id_generator is None:
@@ -1620,9 +1637,6 @@ def refine_clusters(
     logger.info(f"Initial clusters: {len(all_clusters)}")
     logger.info(f"Config: max_scope={config.max_full_gaphack_size}, "
                f"max_iterations={config.max_iterations}")
-
-    # Determine close threshold (default to max_lump if not specified)
-    close_threshold = config.close_threshold if config.close_threshold is not None else max_lump
 
     # Partials stay out of refinement and are placed at the end
     partial_headers: List[str] = []
@@ -1641,6 +1655,29 @@ def refine_clusters(
             headers = [h for h in headers if h not in set_aside]
             sequences = [sequence_of[h] for h in headers]
 
+    from .refine_final import PLACEMENT_MARGIN
+    by_header = dict(zip(headers, sequences))  # input clusters may share a sequence
+    resolved = None
+    if thresholds is not None:
+        length = (distance_store.length if distance_store is not None
+                  else int(np.median([len(s) for s in by_header.values()])))
+        resolved = thresholds.for_length(length)
+        if resolved.scaled_defaults:
+            logger.warning(f"Median length {length} bp is outside the full-ITS range the default "
+                           f"thresholds are set for, so they were scaled with length. Set the "
+                           f"mismatch counts for this locus explicitly.")
+        logger.info(f"Thresholds in mismatches at median length {length}: "
+                    f"min_split {resolved.min_split}, max_lump {resolved.max_lump}, "
+                    f"close {resolved.close}, placement margin {resolved.placement_margin}")
+        min_split, max_lump = resolved.min_split_cutoff, resolved.max_lump_cutoff
+        close_threshold = resolved.close_cutoff
+        placement_margin, gap_cap = resolved.placement_margin_cutoff, resolved.gap_cap
+        near_radius = resolved.near_radius
+    else:
+        close_threshold = config.close_threshold if config.close_threshold is not None else max_lump
+        placement_margin, gap_cap = PLACEMENT_MARGIN, max_lump
+        near_radius = max_lump + PLACEMENT_MARGIN
+
     # Whole-set distances, needed by every stage except plain SPOA refinement
     store = distance_store
     needs_store = (config.distance_method == "affine" or config.accept != "all"
@@ -1648,17 +1685,15 @@ def refine_clusters(
     owns_store = store is None and needs_store
     if owns_store:
         from .refine_distances import build_distance_store
-        from .refine_final import PLACEMENT_MARGIN
-        by_header = dict(zip(headers, sequences))  # input clusters may share a sequence
         # The objective ignores neighbours beyond max_lump; placement looks a margin further
         store = build_distance_store(list(by_header), list(by_header.values()),
-                                     radius=max_lump + PLACEMENT_MARGIN,
+                                     radius=near_radius,
                                      hp_normalize_min_length=hp_normalize_min_length,
                                      cache_directory=config.distance_cache)
-    # Store distances are whole mismatches / length, so min_split is applied in whole mismatches
+    # Store distances are whole mismatches / length, so a fractional min_split is rounded to one
     store_min_split = min_split
-    fast_merge_mismatches = None
-    if store is not None:
+    fast_merge_mismatches = resolved.min_split if resolved is not None else None
+    if store is not None and resolved is None:
         from .refine_distances import fast_merge_threshold
         store_min_split, fast_merge_mismatches = fast_merge_threshold(min_split, store.length)
         logger.info(f"Fast merge up to {fast_merge_mismatches} mismatches "
@@ -1666,7 +1701,7 @@ def refine_clusters(
     acceptance = None
     if config.accept != "all":
         from .refine_acceptance import AcceptanceRule
-        acceptance = AcceptanceRule(config.accept, store, gap_cap=max_lump)
+        acceptance = AcceptanceRule(config.accept, store, gap_cap=gap_cap)
 
     try:
         # Run iterative refinement
@@ -1691,12 +1726,15 @@ def refine_clusters(
             hp_normalize_min_length=hp_normalize_min_length,
             tie_break_epsilon=tie_break_epsilon,
             distance_store=store if config.distance_method == "affine" else None,
-            acceptance=acceptance
+            acceptance=acceptance,
+            thresholds=resolved
         )
         if acceptance is not None:
             tracking_info.summary_stats["acceptance"] = {"rule": acceptance.spec, "per_iteration": acceptance.stats}
         if fast_merge_mismatches is not None:
             tracking_info.summary_stats["fast_merge_mismatches"] = fast_merge_mismatches
+        if resolved is not None:
+            tracking_info.summary_stats["thresholds"] = resolved.as_dict()
 
         if config.split_pass or config.placement:
             from .refine_final import gap_checked_split, place_singletons
@@ -1708,7 +1746,7 @@ def refine_clusters(
                 logger.info(f"Split pass: {final_stats['split_pass']}")
             if config.placement:
                 final_clusters, final_stats["singletons_placed"] = place_singletons(
-                    final_clusters, store, max_lump)
+                    final_clusters, store, max_lump, margin=placement_margin)
                 logger.info(f"Placed {final_stats['singletons_placed']} singletons")
             tracking_info.clusters_after = final_clusters
             tracking_info.summary_stats.update({
@@ -1719,6 +1757,8 @@ def refine_clusters(
 
         if config.partial_fraction is not None:
             from .refine_partials import place_partials
+            # Partial distances are per aligned base, so max_lump applies here as a proportion:
+            # a fixed count would allow twice the divergence on a half-length partial
             final_clusters, records = place_partials(
                 final_clusters, partial_headers, sequence_of, max_lump, cluster_id_generator,
                 hp_normalize_min_length=hp_normalize_min_length)
