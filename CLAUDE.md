@@ -218,7 +218,7 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
   improvements of the whole-set local gap, which is what makes refinement terminate
 - `refine_final.py`: gap-checked split pass, then singleton placement
 - `refine_partials.py`: opt-in set-aside and placement of partial sequences
-- `refine_thresholds.py`: **CLI thresholds are whole numbers of mismatches** (min-split 3,
+- `refine_thresholds.py`: **CLI thresholds are whole numbers of mismatches** (min-split 4,
   max-lump 12, close = max-lump, placement margin 3). Store distances are mismatches / median
   length, so a fractional threshold lands on different counts at nearby lengths. On the fidelity
   sets, one mismatch of min-split moves results more than any other setting. Defaults apply at

@@ -279,14 +279,14 @@ gaphack-refine sets its distance thresholds as whole numbers of mismatches, beca
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--min-split-mismatches` | 3 | Sequences this close merge before the gap search |
+| `--min-split-mismatches` | 4 | Sequences this close merge before the gap search |
 | `--max-lump-mismatches` | 12 | Clusters farther apart are never merged |
 | `--close-mismatches` | `--max-lump-mismatches` | Clusters within this distance are found as neighbors |
 | `--placement-margin-mismatches` | 3 | How much closer a singleton must be to its nearest cluster than to the runner-up |
 
 These defaults are for full ITS (median lengths of 500 to 699 bp). At other median lengths they scale with length and a warning asks you to set counts for that locus. Counts you give are used as they are. `--set-aside-partials` applies the max-lump threshold as a proportion, because a partial's distances are measured over its own overlap.
 
-These options replace `--min-split` and `--max-lump` in gaphack-refine. `--close-threshold` still works but is deprecated: it is rounded to mismatches at the median length and is never below `--max-lump-mismatches`. The other gapHACk tools still use fractions.
+These options replace `--min-split` and `--max-lump` in gaphack-refine. `--close-threshold` still works but is deprecated: it is rounded to mismatches at the median length and is never below `--max-lump-mismatches`. The other gapHACk tools still use fractions, and their default `--min-split` of 0.005 is about 3 mismatches on full ITS, so gaphack-refine's default is one mismatch higher.
 
 ##### Acceptance and Final Stages
 
