@@ -7,8 +7,10 @@ import numpy as np
 import pytest
 
 from gaphack.refine_acceptance import AcceptanceRule, LocalGapObjective
-from gaphack.refine_distances import PairwiseDistanceStore, _PairTable, fast_merge_threshold
+from gaphack.refine_distances import (PairwiseDistanceStore, _PairTable, fast_merge_threshold,
+                                      mismatch_threshold)
 from gaphack.refine_final import consolidate_parts, place_singletons
+from gaphack.refine_thresholds import MismatchThresholds
 
 
 class MatrixSource:
@@ -139,6 +141,97 @@ class TestFastMergeThreshold:
 
     def test_zero_min_split_merges_nothing_extra(self):
         assert fast_merge_threshold(0.0, 600) == (0.0, 0)
+
+    @pytest.mark.parametrize("length", [250, 582, 600, 609, 617, 1200])
+    @pytest.mark.parametrize("mismatches", [0, 1, 3, 4, 12])
+    def test_mismatch_threshold_admits_exactly_that_count(self, mismatches, length):
+        threshold = mismatch_threshold(mismatches, length)
+        assert mismatches / length < threshold < (mismatches + 1) / length
+
+
+class TestMismatchThresholds:
+    @pytest.mark.parametrize("length", [500, 582, 600, 609, 617, 619, 699])
+    def test_full_its_defaults_do_not_depend_on_length(self, length):
+        t = MismatchThresholds().for_length(length)
+        assert (t.min_split, t.max_lump, t.close, t.placement_margin) == (3, 12, 12, 3)
+        assert not t.scaled_defaults
+
+    @pytest.mark.parametrize("length, expected", [(250, (1, 5, 1)), (499, (2, 10, 2)), (700, (4, 14, 4)),
+                                                  (1200, (6, 24, 6)), (16, (0, 0, 0))])
+    def test_defaults_scale_outside_full_its(self, length, expected):
+        t = MismatchThresholds().for_length(length)
+        assert (t.min_split, t.max_lump, t.placement_margin) == expected
+        assert t.scaled_defaults
+
+    def test_explicit_counts_do_not_scale(self):
+        t = MismatchThresholds(min_split=2, max_lump=9, close=11, placement_margin=1).for_length(250)
+        assert (t.min_split, t.max_lump, t.close, t.placement_margin) == (2, 9, 11, 1)
+        assert not t.scaled_defaults
+
+    @pytest.mark.parametrize("length", [582, 600, 609, 617, 619])
+    def test_cutoffs_admit_exactly_the_count(self, length):
+        t = MismatchThresholds().for_length(length)
+        assert 12 / length <= t.max_lump_cutoff < 13 / length
+        assert 12 / length <= t.close_cutoff < 13 / length
+        assert 3 / length < t.min_split_cutoff < 4 / length
+        assert t.gap_cap == 12 / length
+        assert t.near_radius == 15 / length
+
+    @pytest.mark.parametrize("length", [582, 600, 609, 617, 619])
+    def test_placement_margin_is_the_same_count_at_every_distance(self, length):
+        cutoff = MismatchThresholds().for_length(length).placement_margin_cutoff
+        for low in range(13):
+            assert (low + 3) / length - low / length >= cutoff
+            assert (low + 2) / length - low / length < cutoff
+
+    def test_scope_cutoffs_use_the_scope_length(self):
+        t = MismatchThresholds().for_length(600)
+        low, high = t.scope_cutoffs(550)
+        assert 3 / 550 < low < 4 / 550 and 12 / 550 <= high < 13 / 550
+
+    @pytest.mark.parametrize("settings, message", [
+        ({"min_split": 12, "max_lump": 12}, "must be below"),
+        ({"max_lump": 12, "close": 11}, "at least"),
+        ({"min_split": 5, "max_lump": 2}, "must be below"),
+    ])
+    def test_rejects_inconsistent_counts(self, settings, message):
+        with pytest.raises(ValueError, match=message):
+            MismatchThresholds(**settings).for_length(600)
+
+    @pytest.mark.parametrize("value", [-1, 0.005])
+    def test_rejects_values_that_are_not_counts(self, value):
+        with pytest.raises(ValueError, match="whole number"):
+            MismatchThresholds(max_lump=value)
+
+    @pytest.mark.parametrize("length, expected", [(600, 12), (582, 12), (500, 12), (800, 16)])
+    def test_legacy_close_fraction(self, length, expected):
+        assert MismatchThresholds(legacy_close_fraction=0.02).for_length(length).close == expected
+
+    def test_refine_rejects_counts_with_fractions(self):
+        from gaphack.cluster_refinement import RefinementConfig, refine_clusters
+        config = RefinementConfig(distance_method="spoa", accept="all", split_pass=False, placement=False)
+        with pytest.raises(ValueError, match="not both"):
+            refine_clusters({"a": ["s"]}, ["A" * 600], ["s"], 0.005, None, 95, config=config,
+                            thresholds=MismatchThresholds())
+        with pytest.raises(ValueError, match="both min_split and max_lump"):
+            refine_clusters({"a": ["s"]}, ["A" * 600], ["s"], None, 0.02, 95, config=config)
+
+    @pytest.mark.parametrize("args, expected", [
+        (["--min-split", "0.005"], "--min-split-mismatches"),
+        (["--max-lump", "0.02"], "--max-lump-mismatches"),
+        (["--min-split-mismatches", "0.005"], "--min-split-mismatches"),
+        (["--max-lump-mismatches", "0.02"], "--max-lump-mismatches"),
+        (["--close-mismatches", "-1"], "--close-mismatches"),
+        (["--close-threshold", "0.02", "--close-mismatches", "12"], "not both"),
+    ])
+    def test_cli_rejects_fractions_and_conflicts(self, args, expected, tmp_path, monkeypatch, capsys):
+        from gaphack import refine_cli
+        monkeypatch.setattr("sys.argv", ["gaphack-refine", "--input-dir", str(tmp_path),
+                                         "--output-dir", str(tmp_path / "out"), *args])
+        with pytest.raises(SystemExit) as stop:
+            refine_cli.main()
+        assert stop.value.code == 2
+        assert expected in capsys.readouterr().err
 
 
 class TestAcceptance:
@@ -316,6 +409,29 @@ class TestContextFreeRefinement:
         assert list(tmp_path.glob("refine_distances_*.npz"))
 
         again, _ = self._refine(sequences, headers, start, tmp_path)
+        assert {frozenset(m) for m in again.values()} == {frozenset(m) for m in refined.values()}
+
+    def test_mismatch_thresholds_run_and_are_recorded(self, tmp_path):
+        from gaphack.cluster_refinement import RefinementConfig, refine_clusters
+        sequences, headers = self._load()
+        half = len(headers) // 2
+        start = {"start_a": headers[:half], "start_b": headers[half:]}
+
+        def run():
+            config = RefinementConfig(max_iterations=20, search_method="vsearch", distance_method="affine",
+                                      accept="hybrid:3", split_pass=True, placement=True,
+                                      distance_cache=tmp_path)
+            return refine_clusters(all_clusters=start, sequences=sequences, headers=headers,
+                                   min_split=None, max_lump=None, target_percentile=95, config=config,
+                                   thresholds=MismatchThresholds(min_split=3, max_lump=12, placement_margin=3))
+
+        refined, info = run()
+        recorded = info.summary_stats["thresholds"]
+        assert (recorded["min_split_mismatches"], recorded["max_lump_mismatches"],
+                recorded["close_mismatches"], recorded["placement_margin_mismatches"]) == (3, 12, 12, 3)
+        assert info.summary_stats["fast_merge_mismatches"] == 3
+        assert sorted(h for m in refined.values() for h in m) == sorted(headers)
+        again, _ = run()
         assert {frozenset(m) for m in again.values()} == {frozenset(m) for m in refined.values()}
 
     def test_partials_are_set_aside_and_every_sequence_is_kept(self, tmp_path):

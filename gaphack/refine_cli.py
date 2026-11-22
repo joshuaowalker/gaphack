@@ -271,11 +271,9 @@ def generate_refinement_summary(
     # Algorithm parameters
     lines.append("Algorithm Parameters")
     lines.append("-" * 60)
-    lines.append(f"min_split: {parameters['min_split']}")
-    fast_merge = refinement_info.summary_stats.get('fast_merge_mismatches') if refinement_info else None
-    if fast_merge is not None:
-        lines.append(f"fast merge: up to {fast_merge} mismatches")
-    lines.append(f"max_lump: {parameters['max_lump']}")
+    thresholds = refinement_info.summary_stats.get('thresholds', {}) if refinement_info else {}
+    for name, value in thresholds.items():
+        lines.append(f"{name}: {value}")
     lines.append(f"target_percentile: {parameters['target_percentile']}")
     lines.append(f"gap_method: {parameters.get('gap_method', 'global')}")
     if parameters.get('gap_method') == 'local':
@@ -536,20 +534,30 @@ def calculate_cluster_statistics(clusters: Dict[str, List[str]]) -> Dict:
 
 USAGE_EXAMPLES = """
 Examples:
-  # Basic refinement with standard threshold
-  gaphack-refine --input-dir clusters/ --output-dir refined/ --close-threshold 0.02
+  # Basic refinement with the default thresholds
+  gaphack-refine --input-dir clusters/ --output-dir refined/
 
-  # Refine vsearch output with custom parameters
+  # Refine vsearch output with custom thresholds, in whole mismatches
   gaphack-refine --input-dir vsearch_clusters/ --output-dir refined/ \\
-                 --close-threshold 0.025 --max-lump 0.03 --min-split 0.01
+                 --min-split-mismatches 4 --max-lump-mismatches 15 --close-mismatches 18
 
   # Preserve original cluster IDs (no renumbering)
-  gaphack-refine --input-dir clusters/ --output-dir refined/ \\
-                 --close-threshold 0.02 --preserve-ids
+  gaphack-refine --input-dir clusters/ --output-dir refined/ --preserve-ids
 
   # Chained refinement (iterative)
-  gaphack-refine --input-dir round1/ --output-dir round2/ --close-threshold 0.025
+  gaphack-refine --input-dir round1/ --output-dir round2/
 """
+
+
+def _mismatch_count(value: str) -> int:
+    """argparse type for thresholds given as a whole number of mismatches."""
+    try:
+        count = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a whole number of mismatches")
+    if count < 0:
+        raise argparse.ArgumentTypeError(f"{value!r} must be 0 or more")
+    return count
 
 
 def _accept_rule_type(value: str) -> str:
@@ -576,8 +584,11 @@ def main():
                        help='Output directory for refined clusters')
 
     # Refinement parameters
-    parser.add_argument('--close-threshold', type=float, required=True,
-                       help='Distance threshold for finding nearby clusters during refinement')
+    parser.add_argument('--close-mismatches', type=_mismatch_count, default=None, metavar='N',
+                       help='Clusters within N mismatches are found as neighbors during refinement. '
+                            'Must be at least --max-lump-mismatches (default: --max-lump-mismatches)')
+    parser.add_argument('--close-threshold', type=float, default=None,
+                       help=argparse.SUPPRESS)  # deprecated: rounded to mismatches
     parser.add_argument('--max-iterations', type=int, default=20,
                        help='Maximum refinement iterations before stopping (default: 20)')
     parser.add_argument('--random-seed', type=int, default=None,
@@ -586,10 +597,19 @@ def main():
                        help='Checkpoint every N iterations (0=disabled, default: 1)')
 
     # Algorithm parameters
-    parser.add_argument('--min-split', type=float, default=0.005,
-                       help='Minimum distance to split clusters (default: 0.005)')
-    parser.add_argument('--max-lump', type=float, default=0.02,
-                       help='Maximum distance to lump clusters (default: 0.02)')
+    parser.add_argument('--min-split-mismatches', type=_mismatch_count, default=None, metavar='N',
+                       help='Sequences up to N mismatches apart merge before the gap search; '
+                            '0 merges only identical sequences (default: 3 at median lengths of '
+                            '500-699 bp, scaled with length outside that range)')
+    parser.add_argument('--max-lump-mismatches', type=_mismatch_count, default=None, metavar='N',
+                       help='Clusters farther apart than N mismatches are never merged (default: '
+                            '12 at median lengths of 500-699 bp, scaled with length outside that range)')
+    parser.add_argument('--placement-margin-mismatches', type=_mismatch_count, default=None, metavar='N',
+                       help='A singleton joins its nearest cluster only if that cluster is at least '
+                            'N mismatches closer than the runner-up (default: 3 at median lengths '
+                            'of 500-699 bp, scaled with length outside that range)')
+    parser.add_argument('--min-split', default=None, help=argparse.SUPPRESS)  # replaced, see below
+    parser.add_argument('--max-lump', default=None, help=argparse.SUPPRESS)  # replaced, see below
     parser.add_argument('--target-percentile', type=int, default=95,
                        help='Percentile for gap optimization (default: 95)')
     parser.add_argument('--gap-method', choices=['global', 'local'], default='global',
@@ -667,15 +687,27 @@ def main():
 
     args = parser.parse_args()
 
+    if args.min_split is not None:
+        parser.error("--min-split was replaced by --min-split-mismatches, a whole number of "
+                     "mismatches (0.005 is 3 mismatches at median lengths of 500 to 699 bp)")
+    if args.max_lump is not None:
+        parser.error("--max-lump was replaced by --max-lump-mismatches, a whole number of "
+                     "mismatches (0.02 is 12 mismatches at a median length of 600 bp)")
+    if args.close_threshold is not None and args.close_mismatches is not None:
+        parser.error("use --close-mismatches or the deprecated --close-threshold, not both")
+    if args.close_threshold is not None and args.close_threshold < 0:
+        parser.error("--close-threshold must be >= 0")
+
     # Configure logging
     logging.basicConfig(
         level=getattr(logging, args.log_level),
         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
     )
 
-    if args.min_split < 0 or args.max_lump <= 0 or args.min_split >= args.max_lump:
-        logger.error("--min-split must be >= 0 and strictly less than --max-lump (which must be > 0)")
-        sys.exit(1)
+    if args.close_threshold is not None:
+        logger.warning("--close-threshold is deprecated: use --close-mismatches. The value is "
+                       "rounded to mismatches at the median length, and is at least "
+                       "--max-lump-mismatches.")
 
     # Track timing
     timing = {}
@@ -762,7 +794,6 @@ def main():
         # Configure refinement
         config = RefinementConfig(
             max_full_gaphack_size=args.max_scope_size,
-            close_threshold=args.close_threshold,
             max_iterations=args.max_iterations,
             k_neighbors=args.knn_neighbors,
             search_method=args.search_method,
@@ -777,13 +808,23 @@ def main():
 
         refinement_id_generator = ClusterIDGenerator(stage_name="refined", refinement_count=0)
 
+        from .refine_thresholds import MismatchThresholds
+        thresholds = MismatchThresholds(
+            min_split=args.min_split_mismatches,
+            max_lump=args.max_lump_mismatches,
+            close=args.close_mismatches,
+            placement_margin=args.placement_margin_mismatches,
+            legacy_close_fraction=args.close_threshold
+        )
+
         refinement_start = time.time()
         current_clusters, refinement_info = refine_clusters(
             all_clusters=clusters,
             sequences=sequences,
             headers=headers,
-            min_split=args.min_split,
-            max_lump=args.max_lump,
+            min_split=None,
+            max_lump=None,
+            thresholds=thresholds,
             target_percentile=args.target_percentile,
             config=config,
             cluster_id_generator=refinement_id_generator,
@@ -895,8 +936,6 @@ def main():
         timing['total'] = time.time() - total_start
 
         parameters = {
-            'min_split': args.min_split,
-            'max_lump': args.max_lump,
             'target_percentile': args.target_percentile,
             'gap_method': args.gap_method,
             'alpha': args.alpha,

@@ -40,6 +40,15 @@ VSEARCH_MAXREJECTS = 32
 _FIB = np.uint64(0x9E3779B97F4A7C15)
 
 
+def mismatch_threshold(mismatches: int, length: int) -> float:
+    """A distance cutoff that admits pairs up to ``mismatches`` apart and no more.
+
+    It sits just above that count, so it works for gapHACk's strict fast-merge comparison and
+    for comparisons with <=.
+    """
+    return (mismatches + 1e-6) / length
+
+
 def fast_merge_threshold(min_split: float, length: int) -> Tuple[float, int]:
     """``min_split`` as a whole number of mismatches: (value to give gapHACk, mismatches).
 
@@ -51,7 +60,8 @@ def fast_merge_threshold(min_split: float, length: int) -> Tuple[float, int]:
     if min_split <= 0:
         return min_split, 0
     mismatches = int(np.floor(min_split * length + 0.5))
-    return (mismatches + 1e-6) / length, mismatches
+    return mismatch_threshold(mismatches, length), mismatches
+
 
 _worker_sequences: Optional[List[str]] = None
 _worker_length: Optional[int] = None

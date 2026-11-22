@@ -19,11 +19,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pairwise alignments, computed on demand and kept in a sparse cache (`--distance-cache`),
   for scopes, medoids and the proximity graph. Results no longer depend on input order.
   Needs vsearch. `--distance spoa` keeps the per-scope SPOA alignments.
-- **gaphack-refine applies `--min-split` in whole mismatches** with `--distance affine`:
-  `min_split x median length` is rounded to a whole number of mismatches. Compared directly,
-  the default 0.005 allowed 3 mismatches at a median length of 609 but only 2 at 600 or 582,
-  and that one mismatch changed a 21,839-sequence result from 4,238 to 3,622 clusters. The
-  default now means 3 mismatches for median lengths of 500 to 699 bp.
+- **gaphack-refine sets its distance thresholds in whole mismatches**:
+  `--min-split-mismatches` (default 3), `--max-lump-mismatches` (12), `--close-mismatches`
+  (defaults to max-lump) and `--placement-margin-mismatches` (3). `--min-split` and `--max-lump`
+  now exit with an error. `--close-threshold` is no longer required, and is deprecated: it is
+  rounded to mismatches and never falls below max-lump. Distances are mismatches divided by the
+  median length, so a fractional threshold lands on a different count at nearby lengths: 0.005
+  allowed 3 mismatches at a median length of 609 but only 2 at 600 or 582, and that one mismatch
+  changed a 21,839-sequence result from 4,238 to 3,622 clusters. The defaults are for full ITS
+  (median 500 to 699 bp). At other lengths they scale with length, with a warning, and explicit
+  counts are used as given. The `refine_clusters` library call still accepts fractions, and
+  takes `thresholds` (`MismatchThresholds`) as the alternative.
 - **gaphack-refine's near-neighbor search is much cheaper**: a vsearch self-search proposes
   candidates instead of aligning exhaustively. On a 21,839-sequence set it takes about 11
   CPU-minutes and finds 99.89% of the pairs within the search radius.
@@ -34,7 +40,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   parts have a real P95 barcode gap (`--no-split-pass` to skip), and placement of singletons
   into a clearly nearest cluster (`--no-placement` to skip).
 - `gaphack-refine --max-iterations` now defaults to 20 (was 10).
-- The previous algorithm is `--distance spoa --accept all --no-split-pass --no-placement`.
+- The previous algorithm is `--distance spoa --accept all --no-split-pass --no-placement`,
+  except that its thresholds are whole numbers of mismatches at each scope's median length.
   The `refine_clusters` library defaults are unchanged.
 - **gaphack-refine clusters each scope in a single process**: refinement used to start a new
   process pool for every scope, and on macOS each worker re-imports numpy and gaphack. Scopes
