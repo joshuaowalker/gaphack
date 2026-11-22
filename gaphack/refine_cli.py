@@ -539,7 +539,7 @@ Examples:
 
   # Refine vsearch output with custom thresholds, in whole mismatches
   gaphack-refine --input-dir vsearch_clusters/ --output-dir refined/ \\
-                 --min-split-mismatches 4 --max-lump-mismatches 15 --close-mismatches 18
+                 --min-split-mismatches 5 --max-lump-mismatches 15 --close-mismatches 18
 
   # Preserve original cluster IDs (no renumbering)
   gaphack-refine --input-dir clusters/ --output-dir refined/ --preserve-ids
@@ -599,7 +599,7 @@ def main():
     # Algorithm parameters
     parser.add_argument('--min-split-mismatches', type=_mismatch_count, default=None, metavar='N',
                        help='Sequences up to N mismatches apart merge before the gap search; '
-                            '0 merges only identical sequences (default: 3 at median lengths of '
+                            '0 merges only identical sequences (default: 4 at median lengths of '
                             '500-699 bp, scaled with length outside that range)')
     parser.add_argument('--max-lump-mismatches', type=_mismatch_count, default=None, metavar='N',
                        help='Clusters farther apart than N mismatches are never merged (default: '

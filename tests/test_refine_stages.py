@@ -153,11 +153,11 @@ class TestMismatchThresholds:
     @pytest.mark.parametrize("length", [500, 582, 600, 609, 617, 619, 699])
     def test_full_its_defaults_do_not_depend_on_length(self, length):
         t = MismatchThresholds().for_length(length)
-        assert (t.min_split, t.max_lump, t.close, t.placement_margin) == (3, 12, 12, 3)
+        assert (t.min_split, t.max_lump, t.close, t.placement_margin) == (4, 12, 12, 3)
         assert not t.scaled_defaults
 
-    @pytest.mark.parametrize("length, expected", [(250, (1, 5, 1)), (499, (2, 10, 2)), (700, (4, 14, 4)),
-                                                  (1200, (6, 24, 6)), (16, (0, 0, 0))])
+    @pytest.mark.parametrize("length, expected", [(250, (2, 5, 1)), (499, (3, 10, 2)), (700, (5, 14, 4)),
+                                                  (1200, (8, 24, 6)), (16, (0, 0, 0))])
     def test_defaults_scale_outside_full_its(self, length, expected):
         t = MismatchThresholds().for_length(length)
         assert (t.min_split, t.max_lump, t.placement_margin) == expected
@@ -173,7 +173,7 @@ class TestMismatchThresholds:
         t = MismatchThresholds().for_length(length)
         assert 12 / length <= t.max_lump_cutoff < 13 / length
         assert 12 / length <= t.close_cutoff < 13 / length
-        assert 3 / length < t.min_split_cutoff < 4 / length
+        assert 4 / length < t.min_split_cutoff < 5 / length
         assert t.gap_cap == 12 / length
         assert t.near_radius == 15 / length
 
@@ -187,7 +187,7 @@ class TestMismatchThresholds:
     def test_scope_cutoffs_use_the_scope_length(self):
         t = MismatchThresholds().for_length(600)
         low, high = t.scope_cutoffs(550)
-        assert 3 / 550 < low < 4 / 550 and 12 / 550 <= high < 13 / 550
+        assert 4 / 550 < low < 5 / 550 and 12 / 550 <= high < 13 / 550
 
     @pytest.mark.parametrize("settings, message", [
         ({"min_split": 12, "max_lump": 12}, "must be below"),

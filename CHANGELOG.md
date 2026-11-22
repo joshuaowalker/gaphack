@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for scopes, medoids and the proximity graph. Results no longer depend on input order.
   Needs vsearch. `--distance spoa` keeps the per-scope SPOA alignments.
 - **gaphack-refine sets its distance thresholds in whole mismatches**:
-  `--min-split-mismatches` (default 3), `--max-lump-mismatches` (12), `--close-mismatches`
+  `--min-split-mismatches` (default 4), `--max-lump-mismatches` (12), `--close-mismatches`
   (defaults to max-lump) and `--placement-margin-mismatches` (3). `--min-split` and `--max-lump`
   now exit with an error. `--close-threshold` is no longer required, and is deprecated: it is
   rounded to mismatches and never falls below max-lump. Distances are mismatches divided by the
@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (median 500 to 699 bp). At other lengths they scale with length, with a warning, and explicit
   counts are used as given. The `refine_clusters` library call still accepts fractions, and
   takes `thresholds` (`MismatchThresholds`) as the alternative.
+- **gaphack-refine's default fast-merge cutoff is 4 mismatches**, one above what the other
+  tools' `--min-split 0.005` means on full ITS. On ITS test sets of 334 to 21,839 sequences, 4
+  cut fewer supertree clades and agreed better with curated names than 3, or tied.
 - **gaphack-refine's near-neighbor search is much cheaper**: a vsearch self-search proposes
   candidates instead of aligning exhaustively. On a 21,839-sequence set it takes about 11
   CPU-minutes and finds 99.89% of the pairs within the search radius.

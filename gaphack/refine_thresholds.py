@@ -17,7 +17,7 @@ from .refine_distances import mismatch_threshold
 FULL_ITS_LENGTHS = (500, 699)
 # The length the default counts are scaled from at other median lengths
 REFERENCE_LENGTH = 600
-DEFAULT_MIN_SPLIT = 3
+DEFAULT_MIN_SPLIT = 4
 DEFAULT_MAX_LUMP = 12
 DEFAULT_PLACEMENT_MARGIN = 3
 
