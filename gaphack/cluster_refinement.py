@@ -36,6 +36,25 @@ CONVERGENCE_METRICS_K_NEIGHBORS = 3
 _convergence_metrics_cache: Dict[Tuple[frozenset, Tuple[frozenset, ...], int], float] = {}
 
 
+def content_ranks(headers: List[str], sequences: List[str]) -> Dict[str, int]:
+    """Rank every header by its sequence, then by its name.
+
+    Refinement settles every ordering choice with these ranks (scope row order, the numbering
+    of new clusters, which seed or neighbour goes first), so its result depends on what the
+    sequences are and not on what they are called, how the input is ordered or how its
+    clusters are numbered. The name decides only between identical sequences, which are
+    interchangeable.
+    """
+    order = sorted(range(len(headers)), key=lambda i: (sequences[i].upper(), headers[i]))
+    return {headers[i]: rank for rank, i in enumerate(order)}
+
+
+def cluster_ranks(clusters: Dict[str, List[str]], header_order: Dict[str, int]) -> Dict[str, int]:
+    """Each cluster's place in content order: the lowest rank among its members."""
+    return {cid: min((header_order[h] for h in members), default=len(header_order))
+            for cid, members in clusters.items()}
+
+
 def compute_convergence_metrics(
     clusters: Dict[str, List[str]],
     proximity_graph: 'ClusterGraph',
@@ -657,7 +676,10 @@ def build_refinement_scope(
     headers: List[str],
     max_lump: float,
     close_threshold: float,
-    config: RefinementConfig
+    config: RefinementConfig,
+    header_order: Optional[Dict[str, int]] = None,
+    cluster_order: Optional[Dict[str, int]] = None,
+    header_index: Optional[Dict[str, int]] = None
 ) -> Tuple[List[str], List[str], List[str]]:
     """Build refinement scope with distance-based thresholds (not sequence counts).
 
@@ -678,6 +700,11 @@ def build_refinement_scope(
         max_lump: Distance threshold for core scope (merge candidates)
         close_threshold: Outer distance threshold for context
         config: Contains max_full_gaphack_size
+        header_order: Optional content rank per header (see content_ranks). Scope rows follow
+            it; without it they follow the header names
+        cluster_order: Optional content rank per cluster (see cluster_ranks), used to order
+            neighbours at equal distance
+        header_index: Optional header -> position in headers, to avoid rebuilding it per scope
 
     Returns:
         Tuple of (scope_cluster_ids, core_cluster_ids, scope_sequences, scope_headers)
@@ -708,7 +735,12 @@ def build_refinement_scope(
         if neighbor_id not in neighbor_dict or distance < neighbor_dict[neighbor_id]:
             neighbor_dict[neighbor_id] = distance
 
-    neighbors_sorted = sorted(neighbor_dict.items(), key=lambda x: x[1])
+    def nearest_first(item):
+        # Equal distances are ordered by content, never by cluster id
+        neighbor_id, distance = item
+        return (distance, cluster_order.get(neighbor_id, 0)) if cluster_order else (distance,)
+
+    neighbors_sorted = sorted(neighbor_dict.items(), key=nearest_first)
 
     # Step 3: Add core neighbors within max_lump (closest first) up to max_scope_size
     for neighbor_id, distance in neighbors_sorted:
@@ -743,7 +775,7 @@ def build_refinement_scope(
         if neighbor_id not in context_dict or distance < context_dict[neighbor_id]:
             context_dict[neighbor_id] = distance
 
-    context_sorted = sorted(context_dict.items(), key=lambda x: x[1])
+    context_sorted = sorted(context_dict.items(), key=nearest_first)
 
     # Add context clusters (closest first) up to max_scope_size
     context_added = 0
@@ -765,8 +797,10 @@ def build_refinement_scope(
         if cluster_id in all_clusters:
             scope_headers_set.update(all_clusters[cluster_id])
 
-    scope_headers = sorted(scope_headers_set)  # Deterministic order
-    header_to_idx = {h: i for i, h in enumerate(headers)}
+    # Rows in content order, so the scope's clustering does not depend on header names
+    scope_headers = (sorted(scope_headers_set, key=header_order.__getitem__) if header_order
+                     else sorted(scope_headers_set))
+    header_to_idx = header_index if header_index is not None else {h: i for i, h in enumerate(headers)}
     scope_sequences = [sequences[header_to_idx[h]] for h in scope_headers]
 
     logger.debug(f"Built scope: {len(scope_cluster_ids)} clusters, "
@@ -865,20 +899,13 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
         # For internal refinement, use "refined" stage with no specific count
         cluster_id_generator = ClusterIDGenerator(stage_name="refined", refinement_count=0)
 
-    # Process multi-member clusters (list of lists of indices)
-    for cluster_idx, cluster_indices_list in enumerate(final_clusters):
-        cluster_headers = []
-        for seq_idx in cluster_indices_list:
-            cluster_headers.append(scope_headers[seq_idx])
-
-        cluster_id = cluster_id_generator.next_id()
-        clusters[cluster_id] = cluster_headers
-
-    # Process singletons (list of indices)
-    for singleton_idx in singletons:
-        cluster_headers = [scope_headers[singleton_idx]]
-        cluster_id = cluster_id_generator.next_id()
-        clusters[cluster_id] = cluster_headers
+    # Number the outputs by size, then by their first member in scope order. The clustering
+    # lists equal-sized clusters in an order that follows its internal state, and ids taken
+    # from that order would carry it into later seed and neighbour choices
+    groups = [sorted(indices) for indices in final_clusters] + [[index] for index in singletons]
+    groups.sort(key=lambda group: (-len(group), group[0]))
+    for group in groups:
+        clusters[cluster_id_generator.next_id()] = [scope_headers[index] for index in group]
 
     # Extract gap size from metadata
     gap_size = metadata.get('best_config', {}).get('gap_size', float('-inf'))
@@ -1115,12 +1142,17 @@ def iterative_refinement(
     # next (all of them in the final, confirming iteration), so their medoids are reused.
     medoid_computation_cache: Dict[frozenset, int] = {}
 
+    # Every ordering choice below is settled by sequence content (see content_ranks)
+    header_order = content_ranks(headers, sequences)
+    header_index = {h: i for i, h in enumerate(headers)}
+
     converged = False
 
     while global_iteration < max_iterations:
         iteration_start = time.time()
         global_iteration += 1
         logger.info(f"Refinement iteration {global_iteration}: {len(current_clusters)} clusters")
+        cluster_order = cluster_ranks(current_clusters, header_order)
 
         # Build proximity graph for current cluster state
         graph_start = time.time()
@@ -1132,7 +1164,8 @@ def iterative_refinement(
             close_threshold=close_threshold,  # Include all neighbors within close_threshold
             medoid_computation_cache=medoid_computation_cache,
             hp_normalize_min_length=hp_normalize_min_length,
-            distance_store=distance_store
+            distance_store=distance_store,
+            cluster_order=cluster_order
         )
         graph_time = time.time() - graph_start
         timing['proximity_graphs'].append(graph_time)
@@ -1175,12 +1208,15 @@ def iterative_refinement(
             else:
                 cluster_priorities[cluster_id] = 0
 
-        # Sort seeds by priority (lowest count first), with cluster size as tiebreaker
+        # Sort seeds by priority (lowest count first), then larger clusters first, then content
+        # order, so the seed order never falls back on cluster ids or dictionary order
         seed_list = sorted(
             current_clusters.keys(),
             key=lambda cid: (
                 cluster_priorities[cid],
-                -len(current_clusters[cid])  # Larger clusters first for ties
+                -len(current_clusters[cid]),  # Larger clusters first for ties
+                cluster_order[cid],
+                cid  # only clusters sharing a sequence can reach this
             )
         )
 
@@ -1214,7 +1250,10 @@ def iterative_refinement(
                 headers=headers,
                 max_lump=max_lump,
                 close_threshold=close_threshold,
-                config=config
+                config=config,
+                header_order=header_order,
+                cluster_order=cluster_order,
+                header_index=header_index
             )
 
             # Check if ANY cluster in the scope has been processed this iteration

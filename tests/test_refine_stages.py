@@ -128,6 +128,99 @@ class TestPairwiseDistanceStore:
             again.close()
 
 
+    @pytest.mark.skipif(shutil.which("vsearch") is None, reason="vsearch not installed")
+    def test_near_lists_are_complete_in_a_dense_neighbourhood(self):
+        # More sequences within the radius of each other than vsearch's default searches return,
+        # and more than the 200 hits per query the near search once stopped at
+        variants = sorted({BASE[:p] + base + BASE[p + 1:] for p in range(5, 165) for base in "AC"
+                           if BASE[p] != base})
+        assert len(variants) > 220
+        store = PairwiseDistanceStore([f"v{i}" for i in range(len(variants))], variants, workers=2)
+        try:
+            store.build_near(radius=0.02)
+            assert {len(store.near[i]) for i in range(len(variants))} == {len(variants) - 1}
+        finally:
+            store.close()
+
+    @pytest.mark.skipif(shutil.which("vsearch") is None, reason="vsearch not installed")
+    def test_near_lists_from_an_older_search_are_not_reused(self, tmp_path):
+        seqs = [BASE, mutated(30), mutated(60)]
+        headers = ["a", "b", "c"]
+        store = PairwiseDistanceStore(headers, seqs, workers=1)
+        try:
+            store.build_near(radius=0.025)
+            path = store.save(tmp_path)
+        finally:
+            store.close()
+        with np.load(path) as saved:
+            older = {name: saved[name] for name in saved.files if name != "near_version"}
+        np.savez(path, **older)
+        again = PairwiseDistanceStore(headers, seqs, workers=1)
+        try:
+            assert again.load(tmp_path, radius=0.025)
+            assert again.near is None
+            again.submatrix([0, 1, 2])
+            assert again.computed == 0   # the saved distances are still used
+        finally:
+            again.close()
+
+    def test_rank_follows_content_not_names_or_input_order(self):
+        seqs = {"zeta": mutated(20), "alpha": mutated(90), "mid": BASE}
+        for headers in (["zeta", "alpha", "mid"], ["mid", "zeta", "alpha"]):
+            store = PairwiseDistanceStore(headers, [seqs[h] for h in headers], workers=1)
+            try:
+                assert (sorted(headers, key=lambda h: store.rank[store.index[h]])
+                        == sorted(headers, key=lambda h: seqs[h]))
+            finally:
+                store.close()
+
+
+class TestContentOrder:
+    def test_ranks_follow_sequences_then_names(self):
+        from gaphack.cluster_refinement import cluster_ranks, content_ranks
+        ranks = content_ranks(["z", "a", "m", "b"], ["CCC", "ttt", "AAA", "TTT"])
+        assert sorted(ranks, key=ranks.get) == ["m", "z", "a", "b"]
+        assert cluster_ranks({"x": ["a", "z"], "y": ["m"], "empty": []}, ranks) == {"x": 1, "y": 0, "empty": 4}
+
+    def test_scope_outputs_are_numbered_by_size_then_first_member(self):
+        from types import SimpleNamespace
+        from gaphack.cluster_refinement import apply_full_gaphack_to_scope_with_metadata
+        from gaphack.refinement_types import ClusterIDGenerator
+        # Two clusters of equal size and a singleton. The tighter pair merges first, so the
+        # clustering lists it first; the numbering must not follow that
+        matrix = np.full((5, 5), 0.05)
+        matrix[np.ix_([1, 3], [1, 3])] = 0.001
+        matrix[np.ix_([0, 4], [0, 4])] = 0.002
+        np.fill_diagonal(matrix, 0.0)
+        store = SimpleNamespace(scope_provider=lambda headers: SimpleNamespace(
+            build_distance_matrix=lambda: matrix, normalization_length=500))
+        headers = [f"h{i}" for i in range(5)]
+        clusters, _ = apply_full_gaphack_to_scope_with_metadata(
+            [""] * 5, headers, min_split=0.005, max_lump=0.02,
+            cluster_id_generator=ClusterIDGenerator(stage_name="refined", refinement_count=0),
+            distance_store=store)
+        assert list(clusters.values()) == [["h0", "h4"], ["h1", "h3"], ["h2"]]
+
+    def test_neighbours_at_equal_distance_follow_content_order(self):
+        from gaphack.cluster_refinement import RefinementConfig, build_refinement_scope
+        clusters = {"seed": ["s"], "b_id": ["x"], "a_id": ["y"]}
+        graph = SimpleGraph({"seed": [("a_id", 0.01), ("b_id", 0.01)]})
+        ranks = {"s": 0, "x": 1, "y": 2}
+        scope, _, _, scope_headers = build_refinement_scope(
+            ["seed"], clusters, graph, ["AA", "CC", "GG"], ["s", "x", "y"], max_lump=0.02,
+            close_threshold=0.02, config=RefinementConfig(max_full_gaphack_size=2),
+            header_order=ranks, cluster_order={"seed": 0, "b_id": 1, "a_id": 2})
+        assert scope == ["seed", "b_id"] and scope_headers == ["s", "x"]   # room for one neighbour
+
+
+class SimpleGraph:
+    def __init__(self, neighbours):
+        self.neighbours = neighbours
+
+    def get_neighbors_within_distance(self, cluster_id, max_distance):
+        return [(c, d) for c, d in self.neighbours.get(cluster_id, []) if d <= max_distance]
+
+
 class TestFastMergeThreshold:
     @pytest.mark.parametrize("length", [582, 600, 609, 617])
     def test_same_cutoff_across_nearby_lengths(self, length):
@@ -452,6 +545,34 @@ class TestContextFreeRefinement:
         recorded = {r["header"] for r in info.partial_placements}   # the file has a few of its own
         assert set(shortened) <= recorded
         assert info.summary_stats["partials"]["set_aside"] == len(recorded)
+
+    def test_names_and_cluster_ids_do_not_change_the_result(self):
+        from gaphack.cluster_refinement import RefinementConfig, refine_clusters
+        from gaphack.utils import load_sequences_from_fasta
+        fasta = Path(__file__).parent / "test_data" / "russula_kat_oly_191.fasta"
+        sequences, headers, _ = load_sequences_from_fasta(str(fasta))
+
+        def refine(sequences, headers, start):
+            config = RefinementConfig(max_iterations=20, search_method="vsearch", distance_method="affine",
+                                      accept="hybrid:3", split_pass=True, placement=True)
+            refined, _ = refine_clusters(
+                all_clusters=start, sequences=sequences, headers=headers, min_split=None, max_lump=None,
+                target_percentile=95, config=config,
+                thresholds=MismatchThresholds(min_split=4, max_lump=12, placement_margin=4))
+            return refined
+
+        base = refine(sequences, headers, {f"c{i:04d}": [h] for i, h in enumerate(headers)})
+
+        # Same sequences and the same starting partition under new names, new cluster ids and a new order
+        rng = random.Random(2)
+        renamed = {h: f"q{number:09d}" for h, number in zip(headers, rng.sample(range(10 ** 9), len(headers)))}
+        order = list(range(len(headers)))
+        rng.shuffle(order)
+        start = {f"z{rng.randrange(10 ** 6):06d}_{k}": [renamed[headers[i]]] for k, i in enumerate(order)}
+        again = refine([sequences[i] for i in order], [renamed[headers[i]] for i in order], start)
+        original = {new: old for old, new in renamed.items()}
+        assert ({frozenset(original[h] for h in m) for m in again.values()}
+                == {frozenset(m) for m in base.values()})
 
     def test_input_order_does_not_change_the_result(self, tmp_path):
         sequences, headers = self._load()

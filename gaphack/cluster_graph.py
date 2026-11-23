@@ -228,7 +228,8 @@ class ClusterGraph:
                  show_progress: bool = False, close_threshold: Optional[float] = None,
                  medoid_computation_cache: Optional[Dict[frozenset, int]] = None,
                  hp_normalize_min_length: int = 6,
-                 distance_store=None):
+                 distance_store=None,
+                 cluster_order: Optional[Dict[str, int]] = None):
         """Initialize K-NN proximity graph.
 
         Args:
@@ -251,8 +252,12 @@ class ClusterGraph:
             distance_store: Optional PairwiseDistanceStore. If given, medoids and medoid-to-medoid
                             distances come from it instead of SPOA MSAs, so the graph does not
                             depend on alignment context or input order.
+            cluster_order: Optional content rank per cluster. With a distance store, neighbours
+                            at equal distance are listed in this order instead of by cluster id,
+                            so the graph does not depend on how clusters are numbered.
         """
         self.distance_store = distance_store
+        self.cluster_order = cluster_order
         self.clusters = clusters
         self.sequences = sequences
         self.headers = headers
@@ -478,7 +483,11 @@ class ClusterGraph:
             for cluster_id in query_clusters:
                 neighbors = [(c, d) for c, d in found if c != cluster_id]
                 neighbors.extend((c, 0.0) for c in query_clusters if c != cluster_id)
-                neighbors.sort(key=lambda x: (x[1], x[0]))
+                if self.cluster_order is not None:
+                    order = self.cluster_order
+                    neighbors.sort(key=lambda x: (x[1], order.get(x[0], 0), x[0]))
+                else:
+                    neighbors.sort(key=lambda x: (x[1], x[0]))
                 if self.close_threshold is not None:
                     within = [n for n in neighbors if n[1] <= self.close_threshold]
                     self.knn_graph[cluster_id] = within if len(within) >= self.k_neighbors \

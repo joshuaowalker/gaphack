@@ -17,7 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - **gaphack-refine uses context-free distances by default** (`--distance affine`): affine
   pairwise alignments, computed on demand and kept in a sparse cache (`--distance-cache`),
-  for scopes, medoids and the proximity graph. Results no longer depend on input order.
+  for scopes, medoids and the proximity graph. Results no longer depend on input order, on
+  what the sequences are called, or on the names of the input cluster files.
   Needs vsearch. `--distance spoa` keeps the per-scope SPOA alignments.
 - **gaphack-refine sets its distance thresholds in whole mismatches**:
   `--min-split-mismatches` (default 4), `--max-lump-mismatches` (12), `--close-mismatches`
@@ -41,8 +42,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   BLAST), so its default path no longer needs BLAST+. On a 21,839-sequence ITS test set, vsearch
   took 35% less time and converged in 15 iterations, while BLAST reached the 20-iteration limit.
 - **gaphack-refine's near-neighbor search is much cheaper**: a vsearch self-search proposes
-  candidates instead of aligning exhaustively. On a 21,839-sequence set it takes about 11
-  CPU-minutes and finds 99.89% of the pairs within the search radius.
+  candidates instead of aligning exhaustively. It sets no limit on hits per sequence, so the
+  lists stay complete inside species of several hundred sequences. On a 5,266-sequence set it
+  finds 99.1% of the pairs within the search radius.
 - **gaphack-refine now reaches a stable state** (`--accept hybrid:3`): after three
   exploratory iterations, a scope's result is kept only if it raises the whole-set local
   gap. Previously, runs on large sets could cycle until the iteration limit.

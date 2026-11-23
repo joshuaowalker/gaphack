@@ -212,8 +212,11 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
 
 **CLI defaults since 0.8.0** (the `RefinementConfig` library defaults stay on the old algorithm):
 - `refine_distances.py`: context-free affine pairwise distances in a sparse store, with near
-  lists from a vsearch self-search (radius = max_lump + placement margin). Keep this path
-  independent of input order
+  lists from a vsearch self-search (radius = max_lump + placement margin, no per-query hit
+  limit: a limit truncates the lists in dense species). Keep this path independent of input
+  order, header names and cluster ids: every ordering choice (scope rows, numbering of new
+  clusters, seed and neighbour ties, final stages) goes through `content_ranks` /
+  `cluster_ranks` in `cluster_refinement.py` or `PairwiseDistanceStore.rank`
 - `refine_acceptance.py`: `hybrid:3` accepts everything for 3 iterations, then only strict
   improvements of the whole-set local gap, which is what makes refinement terminate
 - `refine_final.py`: gap-checked split pass, then singleton placement

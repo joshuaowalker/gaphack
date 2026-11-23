@@ -268,7 +268,7 @@ gaphack-refine --input-dir clusters/ \
 
 By default (`--distance affine`), gaphack-refine scores each pair with an affine-gap pairwise alignment with free end gaps, using the same adjusted-identity scoring as the rest of gapHACk:
 - **A pair's distance depends only on the two sequences**, not on which other sequences share a scope
-- **Results do not depend on input order**
+- **Results do not depend on input order, on what the sequences are called, or on the names of the input cluster files**
 - **Only the pairs refinement needs are aligned** (about 2% of all pairs on a 21,839-sequence set), and `--distance-cache DIR` reuses them across runs
 
 `--distance spoa` uses a SPOA multiple alignment for each scope instead.
