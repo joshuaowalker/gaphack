@@ -153,11 +153,11 @@ class TestMismatchThresholds:
     @pytest.mark.parametrize("length", [500, 582, 600, 609, 617, 619, 699])
     def test_full_its_defaults_do_not_depend_on_length(self, length):
         t = MismatchThresholds().for_length(length)
-        assert (t.min_split, t.max_lump, t.close, t.placement_margin) == (4, 12, 12, 3)
+        assert (t.min_split, t.max_lump, t.close, t.placement_margin) == (4, 12, 12, 4)
         assert not t.scaled_defaults
 
-    @pytest.mark.parametrize("length, expected", [(250, (2, 5, 1)), (499, (3, 10, 2)), (700, (5, 14, 4)),
-                                                  (1200, (8, 24, 6)), (16, (0, 0, 0))])
+    @pytest.mark.parametrize("length, expected", [(250, (2, 5, 2)), (499, (3, 10, 3)), (700, (5, 14, 5)),
+                                                  (1200, (8, 24, 8)), (16, (0, 0, 0))])
     def test_defaults_scale_outside_full_its(self, length, expected):
         t = MismatchThresholds().for_length(length)
         assert (t.min_split, t.max_lump, t.placement_margin) == expected
@@ -175,14 +175,14 @@ class TestMismatchThresholds:
         assert 12 / length <= t.close_cutoff < 13 / length
         assert 4 / length < t.min_split_cutoff < 5 / length
         assert t.gap_cap == 12 / length
-        assert t.near_radius == 15 / length
+        assert t.near_radius == 16 / length
 
     @pytest.mark.parametrize("length", [582, 600, 609, 617, 619])
     def test_placement_margin_is_the_same_count_at_every_distance(self, length):
         cutoff = MismatchThresholds().for_length(length).placement_margin_cutoff
         for low in range(13):
-            assert (low + 3) / length - low / length >= cutoff
-            assert (low + 2) / length - low / length < cutoff
+            assert (low + 4) / length - low / length >= cutoff
+            assert (low + 3) / length - low / length < cutoff
 
     def test_scope_cutoffs_use_the_scope_length(self):
         t = MismatchThresholds().for_length(600)

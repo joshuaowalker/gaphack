@@ -71,6 +71,9 @@ class TestRefineWithVsearch:
         assert "vsearch_cluster_0" in mapping_content
         assert "vsearch_cluster_1" in mapping_content
 
+        # The proximity graph uses vsearch unless told otherwise
+        assert "search_method: vsearch" in (refined_dir / "refine_summary.txt").read_text()
+
 
 @pytest.mark.integration
 class TestRefinementConvergence:

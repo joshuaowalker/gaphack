@@ -141,8 +141,8 @@ gapHACk runs these programs, which pip does not install; they must be on your `P
 | Program | Needed for |
 |---------|------------|
 | [SPOA](https://github.com/rvaser/spoa) | Distance calculations (multiple sequence alignment), except in `gaphack-refine` with its default `--distance affine` |
-| [BLAST+](https://blast.ncbi.nlm.nih.gov/doc/blast-help/downloadblastdata.html) (`makeblastdb`, `blastn`) | `gaphack-refine` with the default `--search-method blast` |
-| [vsearch](https://github.com/torognes/vsearch) | `gaphack-refine` with its default `--distance affine`, and `--search-method vsearch` |
+| [BLAST+](https://blast.ncbi.nlm.nih.gov/doc/blast-help/downloadblastdata.html) (`makeblastdb`, `blastn`) | `gaphack-refine --search-method blast` |
+| [vsearch](https://github.com/torognes/vsearch) | `gaphack-refine` with its defaults, `--distance affine` and `--search-method vsearch` |
 
 For example, `conda install -c bioconda spoa blast vsearch`, or on Debian/Ubuntu
 `sudo apt-get install spoa ncbi-blast+ vsearch`.
@@ -282,7 +282,7 @@ gaphack-refine sets its distance thresholds as whole numbers of mismatches, beca
 | `--min-split-mismatches` | 4 | Sequences this close merge before the gap search |
 | `--max-lump-mismatches` | 12 | Clusters farther apart are never merged |
 | `--close-mismatches` | `--max-lump-mismatches` | Clusters within this distance are found as neighbors |
-| `--placement-margin-mismatches` | 3 | How much closer a singleton must be to its nearest cluster than to the runner-up |
+| `--placement-margin-mismatches` | 4 | How much closer a singleton must be to its nearest cluster than to the runner-up |
 
 These defaults are for full ITS (median lengths of 500 to 699 bp). At other median lengths they scale with length and a warning asks you to set counts for that locus. Counts you give are used as they are. `--set-aside-partials` applies the max-lump threshold as a proportion, because a partial's distances are measured over its own overlap.
 
@@ -349,10 +349,10 @@ gaphack-refine --input-dir clusters/ \
                --output-dir refined/ \
                --random-seed 42
 
-# Use vsearch instead of BLAST for proximity graph
+# Use BLAST instead of vsearch for proximity graph
 gaphack-refine --input-dir clusters/ \
                --output-dir refined/ \
-               --search-method vsearch
+               --search-method blast
 ```
 
 #### Output Organization
@@ -568,7 +568,7 @@ This approach is useful for:
 - `max_scope_size` (default: 300): Maximum sequences for full gapHACk refinement within a single scope
 - `checkpoint_frequency` (default: 0): Checkpoint every N iterations (0=disabled)
 - `knn_neighbors` (default: 20): K for K-NN cluster proximity graph
-- `search_method` (default: "blast"): Search method for proximity graph ("blast" or "vsearch")
+- `search_method` (CLI default: "vsearch", library default: "blast"): Search method for proximity graph ("blast" or "vsearch")
 - `random_seed` (default: None): Random seed for reproducibility (None = deterministic based on reclustering counts)
 
 ### Output Formats

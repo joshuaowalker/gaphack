@@ -606,7 +606,7 @@ def main():
                             '12 at median lengths of 500-699 bp, scaled with length outside that range)')
     parser.add_argument('--placement-margin-mismatches', type=_mismatch_count, default=None, metavar='N',
                        help='A singleton joins its nearest cluster only if that cluster is at least '
-                            'N mismatches closer than the runner-up (default: 3 at median lengths '
+                            'N mismatches closer than the runner-up (default: 4 at median lengths '
                             'of 500-699 bp, scaled with length outside that range)')
     parser.add_argument('--min-split', default=None, help=argparse.SUPPRESS)  # replaced, see below
     parser.add_argument('--max-lump', default=None, help=argparse.SUPPRESS)  # replaced, see below
@@ -663,8 +663,8 @@ def main():
                             'same sequences (default: not saved)')
 
     # Proximity graph parameters
-    parser.add_argument('--search-method', choices=['blast', 'vsearch'], default='blast',
-                       help='Search method for proximity graph (default: blast)')
+    parser.add_argument('--search-method', choices=['blast', 'vsearch'], default='vsearch',
+                       help='Search method for proximity graph (default: vsearch)')
     parser.add_argument('--knn-neighbors', type=int, default=20,
                        help='K for K-NN cluster graph (default: 20)')
 
