@@ -23,6 +23,16 @@ logger = logging.getLogger(__name__)
 PLACEMENT_MARGIN = 0.005
 
 
+def _content_rank(source):
+    """position -> place in content order (see PairwiseDistanceStore.rank). Every ordering
+    choice in these stages uses it, so results do not depend on header names, input order or
+    cluster ids. A source without ranks falls back to its positions."""
+    rank = getattr(source, "rank", None)
+    if rank is None:
+        return lambda position: position
+    return lambda position: int(rank[position])
+
+
 def consolidate_parts(parts: Sequence[Sequence[int]], source, min_gap: float) -> List[List[int]]:
     """Merge proposed parts until every multi-member part has a P95 barcode gap of at least
     ``min_gap`` to the nearest other part (inter P5 minus the larger intra P95), then return
@@ -30,10 +40,11 @@ def consolidate_parts(parts: Sequence[Sequence[int]], source, min_gap: float) ->
 
     A proposal with no multi-member part shows no structure to check, so it stays whole.
     """
-    multi = [list(p) for p in parts if len(p) > 1]
-    single = [p[0] for p in parts if len(p) == 1]
+    rank = _content_rank(source)
+    multi = sorted((sorted(p, key=rank) for p in parts if len(p) > 1), key=lambda p: rank(p[0]))
+    single = sorted((p[0] for p in parts if len(p) == 1), key=rank)
     if not multi:
-        return [[i for p in parts for i in p]]
+        return [sorted((i for p in parts for i in p), key=rank)]
 
     def intra_p95(members: List[int]) -> float:
         return float(np.nanpercentile(source.submatrix(members)[np.triu_indices(len(members), 1)], 95))
@@ -68,10 +79,12 @@ def gap_checked_split(clusters: Dict[str, List[str]], source, min_split: float, 
     stats = {"tried": 0, "split": 0}
     min_gap = min_gap_quanta / source.length - 1e-9
     index = source.index
-    for cid, members in clusters.items():
-        if not min_size <= len(members) <= max_size:
-            continue
-        positions = [index[h] for h in members]
+    rank = _content_rank(source)
+    eligible = [(min(rank(index[h]) for h in members), cid) for cid, members in clusters.items()
+                if min_size <= len(members) <= max_size]
+    for _, cid in sorted(eligible):
+        members = clusters[cid]
+        positions = sorted((index[h] for h in members), key=rank)
         matrix = np.nan_to_num(source.submatrix(positions), nan=1.0)
         found, singletons, _ = GapOptimizedClustering(
             min_split=min_split, max_lump=max_lump, target_percentile=target_percentile,
@@ -85,8 +98,8 @@ def gap_checked_split(clusters: Dict[str, List[str]], source, min_split: float, 
             continue
         header_at = {index[h]: h for h in members}
         del result[cid]
-        for part in parts:
-            result[cluster_id_generator.next_id()] = [header_at[i] for i in part]
+        for part in sorted(parts, key=lambda p: (-len(p), min(rank(i) for i in p))):
+            result[cluster_id_generator.next_id()] = [header_at[i] for i in sorted(part, key=rank)]
         stats["split"] += 1
     return result, stats
 
@@ -98,18 +111,19 @@ def place_singletons(clusters: Dict[str, List[str]], source, max_lump: float,
     as they stand, so placements do not chain. The source's near lists must reach
     ``max_lump + margin`` for the runner-up to be seen."""
     index = source.index
+    rank = _content_rank(source)
     multi = {cid: [index[h] for h in m] for cid, m in clusters.items() if len(m) > 1}
+    first = {cid: min(rank(i) for i in positions) for cid, positions in multi.items()}
     cluster_at = {i: cid for cid, positions in multi.items() for i in positions}
     placed: Dict[str, str] = {}
-    for cid, members in clusters.items():
-        if len(members) != 1:
-            continue
-        position = index[members[0]]
+    singletons = sorted((rank(index[m[0]]), cid) for cid, m in clusters.items() if len(m) == 1)
+    for _, cid in singletons:
+        position = index[clusters[cid][0]]
         candidates = {cluster_at[j] for j in source.near[position].tolist() if j in cluster_at}
-        links = sorted((float(np.nanmedian(source.submatrix([position], multi[k]).ravel())), k)
+        links = sorted((float(np.nanmedian(source.submatrix([position], multi[k]).ravel())), first[k], k)
                        for k in candidates)
         if links and links[0][0] <= max_lump and (len(links) == 1 or links[1][0] - links[0][0] >= margin):
-            placed[cid] = links[0][1]
+            placed[cid] = links[0][2]
     result = {cid: list(m) for cid, m in clusters.items() if cid not in placed}
     for cid, target in placed.items():
         result[target].extend(clusters[cid])

@@ -18,7 +18,8 @@ from Bio.SeqRecord import SeqRecord
 
 from .cluster_refinement import (
     refine_clusters,
-    RefinementConfig, verify_no_conflicts
+    RefinementConfig, verify_no_conflicts,
+    content_ranks, cluster_ranks
 )
 from .refinement_types import ClusterIDGenerator, ProcessingStageInfo
 from .version import __version__
@@ -415,8 +416,10 @@ def write_output_clusters(
 
     # Optionally renumber by size
     if renumber:
-        # Sort by size (largest first)
-        sorted_clusters = sorted(clusters.items(), key=lambda x: len(x[1]), reverse=True)
+        # Largest first; equal sizes in content order, so the numbering does not depend on
+        # header names, input order or the ids clusters had during refinement
+        order = cluster_ranks(clusters, content_ranks(headers, sequences))
+        sorted_clusters = sorted(clusters.items(), key=lambda x: (-len(x[1]), order[x[0]], x[0]))
 
         # Create mapping and renumbered clusters
         id_mapping = {}

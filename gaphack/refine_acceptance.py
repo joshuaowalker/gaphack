@@ -12,6 +12,7 @@ The objective is gapHACk's local gap, summed over clusters: the gap to the neare
 cluster at percentiles 90, 95 and 100, with neighbours found across the whole data set on
 context-free distances (see refine_distances).
 """
+import math
 from collections import Counter
 from typing import Dict, Iterable, List, Optional, Set
 
@@ -107,8 +108,9 @@ class LocalGapObjective:
         for cid in inputs:
             neighbours |= {base.get(j) for j in self._near_of(self._positions(clusters[cid]))}
         neighbours -= {None} | set(inputs)
-        before = sum(self._cluster_gap(c, members_before, before_at) for c in set(inputs) | neighbours)
-        after = sum(self._cluster_gap(c, members_after, after_at) for c in set(outputs) | neighbours)
+        # fsum is exact, so the result does not depend on the order the clusters are visited in
+        before = math.fsum(self._cluster_gap(c, members_before, before_at) for c in set(inputs) | neighbours)
+        after = math.fsum(self._cluster_gap(c, members_after, after_at) for c in set(outputs) | neighbours)
         return after - before
 
 

@@ -33,9 +33,18 @@ DISTANCE_VERSION = 1
 # Candidate pairs farther than this by the cheap edlib distance (the smaller of the two
 # orientations, since edlib's result depends on which sequence comes first) are not aligned
 EDLIB_PREFILTER = 0.06
-# Candidates vsearch may reject per query before moving on. Enough to find every pair within
-# the near radius on the test sets, and it keeps the search close to linear in the sequences.
+# Candidates vsearch may reject per query before moving on. Enough to find nearly every pair
+# within the near radius on the test sets, and it keeps the search close to linear in the
+# sequences.
 VSEARCH_MAXREJECTS = 32
+# Hits vsearch may accept per query; 0 is no limit. A limit cuts the near lists short wherever
+# more sequences than that lie within the search identity of each other: at 200, a third of the
+# pairs within the near radius were missing in a family with species of several hundred
+# sequences.
+VSEARCH_MAXACCEPTS = 0
+# Bump when near lists from an older search must not be reused (2: no per-query hit limit).
+# Saved distances stay valid; only the near lists are rebuilt.
+NEAR_VERSION = 2
 
 _FIB = np.uint64(0x9E3779B97F4A7C15)
 
@@ -253,6 +262,22 @@ class PairwiseDistanceStore:
         self.near: Optional[_NearLists] = None
         self.near_radius: Optional[float] = None
         self.computed = 0
+        self._rank: Optional[np.ndarray] = None
+
+    @property
+    def rank(self) -> np.ndarray:
+        """rank[i]: where position i falls when sequences are ordered by content, then by name.
+
+        Stages that must pick an order (which cluster first, which part first) use it so their
+        result does not depend on header names or input order. Names decide only between
+        identical sequences.
+        """
+        if self._rank is None:
+            order = sorted(range(self.n), key=lambda i: (int(self.row_of[i]), self.headers[i]))
+            rank = np.empty(self.n, dtype=np.int64)
+            rank[order] = np.arange(self.n)
+            self._rank = rank
+        return self._rank
 
     # --- computation -------------------------------------------------------------------
 
@@ -327,7 +352,7 @@ class PairwiseDistanceStore:
 
     # --- near-neighbour lists ----------------------------------------------------------
 
-    def build_near(self, radius: float, vsearch_id: float = 0.9, maxaccepts: int = 200,
+    def build_near(self, radius: float, vsearch_id: float = 0.9, maxaccepts: int = VSEARCH_MAXACCEPTS,
                    maxrejects: int = VSEARCH_MAXREJECTS, threads: Optional[int] = None,
                    prefilter: Optional[float] = EDLIB_PREFILTER) -> int:
         """Build near lists: a vsearch self-search proposes candidates, a cheap edlib distance
@@ -397,13 +422,15 @@ class PairwiseDistanceStore:
         temporary = path.with_name(path.stem + ".tmp.npz")
         np.savez(temporary, fingerprint=self.fingerprint(), keys=keys, values=values,
                  near_flat=flat, near_lengths=lengths, has_near=self.near is not None,
-                 near_radius=self.near_radius if self.near_radius is not None else -1.0)
+                 near_radius=self.near_radius if self.near_radius is not None else -1.0,
+                 near_version=NEAR_VERSION)
         temporary.replace(path)
         return path
 
     def load(self, directory: Union[str, Path], radius: Optional[float] = None) -> bool:
         """Load a saved cache if it was made for exactly these sequences and settings. Its near
-        lists are used if they cover ``radius`` (trimmed to it); otherwise only the distances."""
+        lists are used if they cover ``radius`` (trimmed to it) and come from the current near
+        search; otherwise only the distances."""
         path = self.cache_path(directory)
         if not path.exists():
             return False
@@ -414,7 +441,8 @@ class PairwiseDistanceStore:
             table.put(saved["keys"], saved["values"])
             self._table = table
             saved_radius = float(saved["near_radius"])
-            if bool(saved["has_near"]) and (radius is None or saved_radius >= radius - 1e-12):
+            current = "near_version" in saved.files and int(saved["near_version"]) == NEAR_VERSION
+            if bool(saved["has_near"]) and current and (radius is None or saved_radius >= radius - 1e-12):
                 self.near = _NearLists(self, np.split(saved["near_flat"],
                                                       np.cumsum(saved["near_lengths"])[:-1]))
                 self.near_radius = saved_radius
