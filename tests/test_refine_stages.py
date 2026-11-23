@@ -257,8 +257,9 @@ class TestMismatchThresholds:
         assert t.scaled_defaults
 
     def test_explicit_counts_do_not_scale(self):
-        t = MismatchThresholds(min_split=2, max_lump=9, close=11, placement_margin=1).for_length(250)
-        assert (t.min_split, t.max_lump, t.close, t.placement_margin) == (2, 9, 11, 1)
+        t = MismatchThresholds(min_split=2, max_lump=9, close=11, placement_margin=1,
+                               fallback_cut=5).for_length(250)
+        assert (t.min_split, t.max_lump, t.close, t.placement_margin, t.fallback_cut) == (2, 9, 11, 1, 5)
         assert not t.scaled_defaults
 
     @pytest.mark.parametrize("length", [582, 600, 609, 617, 619])
@@ -316,6 +317,8 @@ class TestMismatchThresholds:
         (["--max-lump-mismatches", "0.02"], "--max-lump-mismatches"),
         (["--close-mismatches", "-1"], "--close-mismatches"),
         (["--close-threshold", "0.02", "--close-mismatches", "12"], "not both"),
+        (["--no-fallback-cut", "--fallback-cut-mismatches", "8"], "not both"),
+        (["--fallback-cut-mismatches", "8", "--gap-method", "local"], "--gap-method global"),
     ])
     def test_cli_rejects_fractions_and_conflicts(self, args, expected, tmp_path, monkeypatch, capsys):
         from gaphack import refine_cli
@@ -325,6 +328,125 @@ class TestMismatchThresholds:
             refine_cli.main()
         assert stop.value.code == 2
         assert expected in capsys.readouterr().err
+
+
+class TestFallbackCut:
+    """Where a scope has no barcode gap, it is cut at a fixed distance."""
+    LENGTH = 100
+
+    @classmethod
+    def _scope(cls, matrix, fallback_cut, min_split=1, max_lump=6, gap_method="global"):
+        from types import SimpleNamespace
+        from gaphack.cluster_refinement import apply_full_gaphack_to_scope_with_metadata
+        from gaphack.refine_thresholds import ResolvedThresholds
+        from gaphack.refinement_types import ClusterIDGenerator
+        matrix = np.asarray(matrix, dtype=float)
+        store = SimpleNamespace(scope_provider=lambda headers: SimpleNamespace(
+            build_distance_matrix=lambda: matrix, normalization_length=cls.LENGTH))
+        thresholds = ResolvedThresholds(cls.LENGTH, min_split, max_lump, max_lump, 1, fallback_cut=fallback_cut)
+        clusters, metadata = apply_full_gaphack_to_scope_with_metadata(
+            [""] * len(matrix), [str(i) for i in range(len(matrix))], gap_method=gap_method,
+            cluster_id_generator=ClusterIDGenerator(stage_name="refined", refinement_count=0),
+            distance_store=store, thresholds=thresholds)
+        return [[int(h) for h in members] for members in clusters.values()], metadata
+
+    @classmethod
+    def _line(cls, positions):
+        """Sequences along a line, at these positions in mismatches."""
+        at = np.array(positions, dtype=float)
+        return np.abs(at[:, None] - at[None, :]) / cls.LENGTH
+
+    @classmethod
+    def _star(cls, private):
+        """A species whose members each carry their own mismatches from a shared ancestor."""
+        own = np.array(private, dtype=float)
+        matrix = (own[:, None] + own[None, :]) / cls.LENGTH
+        np.fill_diagonal(matrix, 0.0)
+        return matrix
+
+    @pytest.mark.parametrize("length, expected", [(500, 8), (600, 8), (699, 8), (250, 3), (499, 7), (700, 9)])
+    def test_default_count(self, length, expected):
+        t = MismatchThresholds().for_length(length)
+        assert t.fallback_cut == expected
+        assert t.as_dict()["fallback_cut_mismatches"] == expected
+
+    def test_cutoff_admits_exactly_the_count_at_the_scope_length(self):
+        t = MismatchThresholds().for_length(600)
+        assert 8 / 550 < t.scope_fallback_cutoff(550) < 9 / 550
+
+    def test_left_out_on_request(self):
+        t = MismatchThresholds().for_length(600, with_fallback=False)
+        assert t.fallback_cut is None and t.scope_fallback_cutoff(600) is None
+        assert t.as_dict()["fallback_cut_mismatches"] is None
+        assert not MismatchThresholds(min_split=4, max_lump=12, placement_margin=4).for_length(
+            1200, with_fallback=False).scaled_defaults
+
+    def test_default_moves_inside_the_other_counts(self):
+        assert MismatchThresholds(max_lump=6).for_length(600).fallback_cut == 6
+        assert MismatchThresholds(min_split=9, max_lump=12).for_length(600).fallback_cut == 9
+
+    @pytest.mark.parametrize("settings", [{"fallback_cut": 13}, {"fallback_cut": 3},
+                                          {"max_lump": 6, "fallback_cut": 8}])
+    def test_rejects_a_cut_outside_the_other_counts(self, settings):
+        with pytest.raises(ValueError, match="must lie from min_split"):
+            MismatchThresholds(**settings).for_length(600)
+
+    def test_needs_mismatch_thresholds(self):
+        from gaphack.cluster_refinement import RefinementConfig, refine_clusters
+        with pytest.raises(ValueError, match="give thresholds"):
+            refine_clusters({"a": ["s"]}, ["A" * 600], ["s"], 0.005, 0.02, 95,
+                            config=RefinementConfig(fallback_cut=True))
+
+    def test_scope_without_a_gap_is_cut_at_the_fallback_distance(self):
+        # Ten sequences one mismatch apart in a row: no partition has a gap
+        matrix = self._line(range(10))
+        clusters, metadata = self._scope(matrix, fallback_cut=None)
+        assert clusters == [[0, 1], [2, 3], [4, 5], [6, 7], [8, 9]]     # a cut at min_split
+        assert metadata["gap_size"] <= 0 and not metadata["fallback_cut"]
+
+        clusters, metadata = self._scope(matrix, fallback_cut=3)
+        assert clusters == [[0, 1, 2, 3], [4, 5, 6, 7], [8, 9]]
+        assert metadata["fallback_cut"]
+
+    def test_wide_species_does_not_shatter(self):
+        # Twelve sequences 2 to 6 mismatches apart, every one within max_lump of every other
+        matrix = self._star([1] * 4 + [2] * 4 + [3] * 4)
+        clusters, _ = self._scope(matrix, fallback_cut=None, min_split=3)
+        assert [len(c) for c in clusters] == [5] + [1] * 7
+        clusters, metadata = self._scope(matrix, fallback_cut=4, min_split=3)
+        assert [len(c) for c in clusters] == [8] + [1] * 4
+        clusters, metadata = self._scope(matrix, fallback_cut=6, min_split=3)
+        assert clusters == [list(range(12))] and metadata["fallback_cut"]
+
+    def test_scope_with_a_gap_is_left_alone(self):
+        matrix = self._line([0, 0, 1, 20, 20, 21])
+        expected = [[0, 1, 2], [3, 4, 5]]
+        for fallback_cut in (None, 1, 3, 6):
+            clusters, metadata = self._scope(matrix, fallback_cut=fallback_cut)
+            assert clusters == expected and metadata["gap_size"] > 0 and not metadata["fallback_cut"]
+
+    def test_scope_merged_into_one_cluster_stays_whole(self, monkeypatch):
+        from gaphack import cluster_refinement
+        calls = []
+
+        class OneCluster:
+            def __init__(self, **settings):
+                calls.append(settings)
+
+            def cluster(self, matrix, normalization_length=None):
+                everything = list(range(len(matrix)))
+                return [everything], [], {"best_config": {"clusters": [everything], "gap_size": 0.0}}
+
+        monkeypatch.setattr(cluster_refinement, "GapOptimizedClustering", OneCluster)
+        clusters, metadata = self._scope(self._line(range(10)), fallback_cut=3)
+        assert clusters == [list(range(10))] and not metadata["fallback_cut"]
+        assert len(calls) == 1      # the cut, which would split this scope, was never run
+
+    def test_local_gap_is_left_alone(self):
+        matrix = self._line(range(10))
+        without, _ = self._scope(matrix, fallback_cut=None, gap_method="local")
+        clusters, metadata = self._scope(matrix, fallback_cut=3, gap_method="local")
+        assert clusters == without and not metadata["fallback_cut"]
 
 
 class TestAcceptance:
@@ -510,10 +632,10 @@ class TestContextFreeRefinement:
         half = len(headers) // 2
         start = {"start_a": headers[:half], "start_b": headers[half:]}
 
-        def run():
+        def run(fallback_cut=False):
             config = RefinementConfig(max_iterations=20, search_method="vsearch", distance_method="affine",
                                       accept="hybrid:3", split_pass=True, placement=True,
-                                      distance_cache=tmp_path)
+                                      distance_cache=tmp_path, fallback_cut=fallback_cut)
             return refine_clusters(all_clusters=start, sequences=sequences, headers=headers,
                                    min_split=None, max_lump=None, target_percentile=95, config=config,
                                    thresholds=MismatchThresholds(min_split=3, max_lump=12, placement_margin=3))
@@ -522,10 +644,17 @@ class TestContextFreeRefinement:
         recorded = info.summary_stats["thresholds"]
         assert (recorded["min_split_mismatches"], recorded["max_lump_mismatches"],
                 recorded["close_mismatches"], recorded["placement_margin_mismatches"]) == (3, 12, 12, 3)
+        assert recorded["fallback_cut_mismatches"] is None      # off unless the config asks for it
+        assert info.summary_stats["scopes_cut_without_gap"] == 0
         assert info.summary_stats["fast_merge_mismatches"] == 3
         assert sorted(h for m in refined.values() for h in m) == sorted(headers)
         again, _ = run()
         assert {frozenset(m) for m in again.values()} == {frozenset(m) for m in refined.values()}
+
+        with_cut, info = run(fallback_cut=True)
+        assert info.summary_stats["thresholds"]["fallback_cut_mismatches"] == 8
+        assert info.summary_stats["scopes_cut_without_gap"] >= 0
+        assert sorted(h for m in with_cut.values() for h in m) == sorted(headers)
 
     def test_partials_are_set_aside_and_every_sequence_is_kept(self, tmp_path):
         from gaphack.cluster_refinement import RefinementConfig, refine_clusters
