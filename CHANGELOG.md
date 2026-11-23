@@ -21,7 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Needs vsearch. `--distance spoa` keeps the per-scope SPOA alignments.
 - **gaphack-refine sets its distance thresholds in whole mismatches**:
   `--min-split-mismatches` (default 4), `--max-lump-mismatches` (12), `--close-mismatches`
-  (defaults to max-lump) and `--placement-margin-mismatches` (3). `--min-split` and `--max-lump`
+  (defaults to max-lump) and `--placement-margin-mismatches` (4). `--min-split` and `--max-lump`
   now exit with an error. `--close-threshold` is no longer required, and is deprecated: it is
   rounded to mismatches and never falls below max-lump. Distances are mismatches divided by the
   median length, so a fractional threshold lands on a different count at nearby lengths: 0.005
@@ -33,6 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **gaphack-refine's default fast-merge cutoff is 4 mismatches**, one above what the other
   tools' `--min-split 0.005` means on full ITS. On ITS test sets of 334 to 21,839 sequences, 4
   cut fewer supertree clades and agreed better with curated names than 3, or tied.
+- **gaphack-refine's default placement margin is 4 mismatches**: a singleton joins its nearest
+  cluster only if that cluster is at least 4 mismatches closer than the runner-up. On ITS test
+  sets of 8,808 and 21,839 sequences, this cut fewer supertree clades than a margin of 3 with
+  the same agreement with curated names, and left 6-7% more singletons.
+- **gaphack-refine's proximity graph uses vsearch by default** (`--search-method blast` keeps
+  BLAST), so its default path no longer needs BLAST+. On a 21,839-sequence ITS test set, vsearch
+  took 35% less time and converged in 15 iterations, while BLAST reached the 20-iteration limit.
 - **gaphack-refine's near-neighbor search is much cheaper**: a vsearch self-search proposes
   candidates instead of aligning exhaustively. On a 21,839-sequence set it takes about 11
   CPU-minutes and finds 99.89% of the pairs within the search radius.
