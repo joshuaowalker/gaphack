@@ -20,6 +20,11 @@ REFERENCE_LENGTH = 600
 DEFAULT_MIN_SPLIT = 4
 DEFAULT_MAX_LUMP = 12
 DEFAULT_PLACEMENT_MARGIN = 4
+# Where a scope is cut when no way of splitting it shows a barcode gap. On ITS test sets of
+# 4,610 to 21,839 sequences, a cut at 8 split fewer supertree clades than keeping the least
+# negative gap, with equal or better agreement with curated names. 9 was not clearly different,
+# and a cut near 10 lumped close species in one family.
+DEFAULT_FALLBACK_CUT = 8
 
 
 def _default_count(count: int, length: int) -> int:
@@ -37,6 +42,9 @@ class ResolvedThresholds:
     close: int
     placement_margin: int
     scaled_defaults: bool = False
+    # A scope in which no partition has a barcode gap is cut here: clusters up to this many
+    # mismatches apart merge, the rest stay apart. None keeps gapHACk's own choice.
+    fallback_cut: Optional[int] = None
 
     @property
     def min_split_cutoff(self) -> float:
@@ -71,10 +79,15 @@ class ResolvedThresholds:
         """(min_split, max_lump) for a scope whose distances are normalized by ``length``."""
         return mismatch_threshold(self.min_split, length), mismatch_threshold(self.max_lump, length)
 
-    def as_dict(self) -> Dict[str, int]:
+    def scope_fallback_cutoff(self, length: int) -> Optional[float]:
+        """The fallback cut for a scope whose distances are normalized by ``length``."""
+        return None if self.fallback_cut is None else mismatch_threshold(self.fallback_cut, length)
+
+    def as_dict(self) -> Dict[str, Optional[int]]:
         return {"median_length": self.length, "min_split_mismatches": self.min_split,
                 "max_lump_mismatches": self.max_lump, "close_mismatches": self.close,
-                "placement_margin_mismatches": self.placement_margin}
+                "placement_margin_mismatches": self.placement_margin,
+                "fallback_cut_mismatches": self.fallback_cut}
 
 
 @dataclass(frozen=True)
@@ -83,23 +96,29 @@ class MismatchThresholds:
 
     ``close`` defaults to ``max_lump``. ``legacy_close_fraction`` carries the deprecated
     ``--close-threshold``: it is rounded to mismatches and never falls below ``max_lump``.
+    ``fallback_cut`` must lie from ``min_split`` to ``max_lump``; its default is moved into
+    that range if other counts are set around it.
     """
     min_split: Optional[int] = None
     max_lump: Optional[int] = None
     close: Optional[int] = None
     placement_margin: Optional[int] = None
     legacy_close_fraction: Optional[float] = None
+    fallback_cut: Optional[int] = None
 
     def __post_init__(self):
-        for name in ("min_split", "max_lump", "close", "placement_margin"):
+        for name in ("min_split", "max_lump", "close", "placement_margin", "fallback_cut"):
             value = getattr(self, name)
             if value is not None and (not isinstance(value, int) or value < 0):
                 raise ValueError(f"{name} must be a whole number of mismatches >= 0, got {value!r}")
         if self.close is not None and self.legacy_close_fraction is not None:
             raise ValueError("Give close or legacy_close_fraction, not both")
 
-    def for_length(self, length: int) -> ResolvedThresholds:
-        """The counts for a data set with this median length."""
+    def for_length(self, length: int, with_fallback: bool = True) -> ResolvedThresholds:
+        """The counts for a data set with this median length.
+
+        ``with_fallback=False`` leaves the fallback cut out (``fallback_cut`` is None).
+        """
         min_split = _default_count(DEFAULT_MIN_SPLIT, length) if self.min_split is None else self.min_split
         max_lump = _default_count(DEFAULT_MAX_LUMP, length) if self.max_lump is None else self.max_lump
         margin = (_default_count(DEFAULT_PLACEMENT_MARGIN, length)
@@ -115,7 +134,18 @@ class MismatchThresholds:
         if close < max_lump:
             raise ValueError(f"close ({close} mismatches) must be at least max_lump ({max_lump} mismatches)")
 
-        uses_default = None in (self.min_split, self.max_lump, self.placement_margin)
+        fallback_cut = None
+        if with_fallback and self.fallback_cut is None:
+            fallback_cut = min(max(_default_count(DEFAULT_FALLBACK_CUT, length), min_split), max_lump)
+        elif with_fallback:
+            fallback_cut = self.fallback_cut
+            if not min_split <= fallback_cut <= max_lump:
+                raise ValueError(f"fallback_cut ({fallback_cut} mismatches) must lie from min_split "
+                                 f"({min_split}) to max_lump ({max_lump}) at median length {length}")
+
+        uses_default = (None in (self.min_split, self.max_lump, self.placement_margin)
+                        or (with_fallback and self.fallback_cut is None))
         in_range = FULL_ITS_LENGTHS[0] <= length <= FULL_ITS_LENGTHS[1]
         return ResolvedThresholds(length, min_split, max_lump, close, margin,
-                                  scaled_defaults=uses_default and not in_range)
+                                  scaled_defaults=uses_default and not in_range,
+                                  fallback_cut=fallback_cut)

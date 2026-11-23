@@ -219,11 +219,18 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
   `cluster_ranks` in `cluster_refinement.py` or `PairwiseDistanceStore.rank`
 - `refine_acceptance.py`: `hybrid:3` accepts everything for 3 iterations, then only strict
   improvements of the whole-set local gap, which is what makes refinement terminate
+- `cluster_refinement.py::apply_full_gaphack_to_scope_with_metadata`: **fallback cut**. When a
+  scope's best global gap is not positive, gapHACk's own choice (the least negative gap) is in
+  practice a cut at min_split, which shatters wide species. The scope is clustered again as a
+  plain cut at `fallback_cut` mismatches (default 8), by `GapOptimizedClustering` with min_split
+  = max_lump = the cut, unless it merged into one cluster. `RefinementConfig.fallback_cut` is off
+  by default and the CLI turns it on (`--no-fallback-cut`). `core.py` and the other tools are
+  not involved
 - `refine_final.py`: gap-checked split pass, then singleton placement
 - `refine_partials.py`: opt-in set-aside and placement of partial sequences
 - `--search-method vsearch` builds the proximity graph (`RefinementConfig` still defaults to BLAST)
 - `refine_thresholds.py`: **CLI thresholds are whole numbers of mismatches** (min-split 4,
-  max-lump 12, close = max-lump, placement margin 4). Store distances are mismatches / median
+  max-lump 12, close = max-lump, placement margin 4, fallback cut 8). Store distances are mismatches / median
   length, so a fractional threshold lands on different counts at nearby lengths. On the fidelity
   sets, one mismatch of min-split moves results more than any other setting. Defaults apply at
   median 500-699 bp and scale with length elsewhere; explicit counts never scale. Partial

@@ -36,6 +36,11 @@ CONVERGENCE_METRICS_K_NEIGHBORS = 3
 _convergence_metrics_cache: Dict[Tuple[frozenset, Tuple[frozenset, ...], int], float] = {}
 
 
+# A scope's best global gap at or below this counts as no barcode gap (distances are
+# mismatches / length, so a real gap is at least thousands of times larger)
+NO_GAP_TOLERANCE = 1e-12
+
+
 def content_ranks(headers: List[str], sequences: List[str]) -> Dict[str, int]:
     """Rank every header by its sequence, then by its name.
 
@@ -627,7 +632,8 @@ class RefinementConfig:
                  split_pass: bool = False,
                  placement: bool = False,
                  distance_cache: Optional[Path] = None,
-                 partial_fraction: Optional[float] = None):
+                 partial_fraction: Optional[float] = None,
+                 fallback_cut: bool = False):
         """Initialize refinement configuration.
 
         Args:
@@ -646,6 +652,9 @@ class RefinementConfig:
             distance_cache: Directory for saved pairwise distances (default: not saved)
             partial_fraction: If set, sequences shorter than this fraction of the median length
                 are left out of refinement and placed afterwards (see refine_partials)
+            fallback_cut: Cut a scope at the thresholds' fallback cut when no way of splitting
+                it shows a barcode gap, instead of keeping the least negative gap. Needs
+                mismatch thresholds and the global gap. gaphack-refine turns it on.
         """
         if distance_method not in ("spoa", "affine"):
             raise ValueError(f"Unknown distance method {distance_method!r}")
@@ -655,6 +664,7 @@ class RefinementConfig:
         self.placement = placement
         self.distance_cache = distance_cache
         self.partial_fraction = partial_fraction
+        self.fallback_cut = fallback_cut
         self.max_full_gaphack_size = max_full_gaphack_size
         self.close_threshold = close_threshold
         self.max_iterations = max_iterations
@@ -840,11 +850,13 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
         distance_store: Optional PairwiseDistanceStore; if given, the scope's distances come
             from it instead of a per-scope SPOA MSA
         thresholds: Optional ResolvedThresholds. If given, its mismatch counts replace
-            min_split and max_lump at the scope's normalization length
+            min_split and max_lump at the scope's normalization length, and its fallback
+            cut (if any) applies when the global gap finds no barcode gap in the scope
 
     Returns:
-        Tuple of (cluster_dict, metadata_dict) where metadata includes gap_size and
-        optionally distance_matrix and scope_headers if return_distance_data=True
+        Tuple of (cluster_dict, metadata_dict) where metadata includes gap_size, fallback_cut
+        (whether the fallback cut decided the result) and optionally distance_matrix and
+        scope_headers if return_distance_data=True
     """
     if distance_store is not None:
         msa_provider = distance_store.scope_provider(scope_headers)
@@ -888,6 +900,24 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
     final_clusters, singletons, metadata = clusterer.cluster(
         distance_matrix, normalization_length=msa_provider.normalization_length)
 
+    # Without a positive gap, nothing separates the clusters of any partition on the merge path,
+    # and gapHACk's choice among them (the least negative gap) is in practice the fast-merge
+    # partition: a cut at min_split, which shatters a species wider than that. Cut such a scope
+    # at the fallback distance instead. A scope that merged into one cluster stays whole.
+    used_fallback = False
+    fallback_cutoff = (thresholds.scope_fallback_cutoff(msa_provider.normalization_length)
+                       if thresholds is not None else None)
+    if fallback_cutoff is not None and gap_method == 'global':
+        best = metadata.get('best_config', {})
+        if best.get('gap_size', 1.0) <= NO_GAP_TOLERANCE and len(best.get('clusters', [])) > 1:
+            # With no room between the thresholds, gapHACk is its fast merge run to the cut
+            final_clusters, singletons, metadata = GapOptimizedClustering(
+                min_split=fallback_cutoff, max_lump=fallback_cutoff,
+                target_percentile=target_percentile, show_progress=False, logger=quiet_logger,
+                gap_method='global', tie_break_epsilon=tie_break_epsilon, single_process=True
+            ).cluster(distance_matrix, normalization_length=msa_provider.normalization_length)
+            used_fallback = True
+
     # Convert result to cluster dictionary format
     clusters = {}
 
@@ -913,7 +943,7 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
     logger.debug(f"Classic gapHACk on scope: {len(scope_sequences)} sequences → {len(clusters)} clusters, gap={gap_size:.4f}")
 
     # Build metadata dict
-    result_metadata = {'gap_size': gap_size, 'metadata': metadata}
+    result_metadata = {'gap_size': gap_size, 'metadata': metadata, 'fallback_cut': used_fallback}
 
     # Include distance data if requested
     if return_distance_data:
@@ -1087,6 +1117,8 @@ def iterative_refinement(
               Score = local_gap / (num_clusters^alpha)
         distance_store: Optional PairwiseDistanceStore for scope distances (default: SPOA MSAs)
         acceptance: Optional AcceptanceRule deciding which scope results to keep (default: all)
+        thresholds: Optional ResolvedThresholds, passed on to each scope (its mismatch counts
+              replace min_split and max_lump there, and its fallback cut applies if set)
 
     Returns:
         Tuple of (refined_clusters, tracking_info)
@@ -1117,6 +1149,7 @@ def iterative_refinement(
     }
 
     current_clusters = all_clusters.copy()
+    scopes_cut_without_gap = 0  # scope results decided by the fallback cut, over all iterations
 
     # Initialize or resume iteration state
     if resume_state:
@@ -1187,7 +1220,8 @@ def iterative_refinement(
             'seeds_skipped_already_processed': 0,  # Seed was in a processed scope
             'seeds_skipped_neighborhood_changed': 0,  # Neighborhood modified this iteration
             'seeds_skipped_convergence': 0,
-            'seeds_skipped_other': 0
+            'seeds_skipped_other': 0,
+            'scopes_cut_without_gap': 0  # no barcode gap in the scope: cut at the fallback distance
         }
 
         # Track unique clusters and sequences in each category
@@ -1350,6 +1384,9 @@ def iterative_refinement(
             num_input = len(scope_cluster_ids)
             num_output = len(refined_clusters)
             gap_size = metadata.get('gap_size', float('-inf'))
+            if metadata.get('fallback_cut'):
+                iteration_stats['scopes_cut_without_gap'] += 1
+                scopes_cut_without_gap += 1
 
             # Compute AMI between input and output
             ami = compute_ami_for_refinement(set(scope_cluster_ids), refined_clusters, current_clusters)
@@ -1367,6 +1404,8 @@ def iterative_refinement(
                     gap_info_str = f"Gap {gap_size:.4f} (intra≤{intra:.4f}, inter≥{inter:.4f})"
             elif gap_size > float('-inf'):
                 gap_info_str = f"Gap {gap_size:.4f}"
+            if metadata.get('fallback_cut'):
+                gap_info_str += " (no barcode gap: fallback cut)"
 
             # Track best gap for this iteration
             if gap_size > iteration_stats['best_gap']:
@@ -1602,6 +1641,7 @@ def iterative_refinement(
         'cluster_count_change': len(current_clusters) - len(all_clusters),
         'iterations': global_iteration,
         'converged_scopes_count': len(converged_scopes),
+        'scopes_cut_without_gap': scopes_cut_without_gap,
         'timing': timing
     })
 
@@ -1663,6 +1703,8 @@ def refine_clusters(
     if thresholds is None:
         if min_split is None or max_lump is None:
             raise ValueError("Give thresholds, or both min_split and max_lump")
+        if config.fallback_cut:
+            raise ValueError("The fallback cut is a mismatch count: give thresholds")
     elif min_split is not None or max_lump is not None or config.close_threshold is not None:
         raise ValueError("Give thresholds or fractional cutoffs, not both")
 
@@ -1700,14 +1742,15 @@ def refine_clusters(
     if thresholds is not None:
         length = (distance_store.length if distance_store is not None
                   else int(np.median([len(s) for s in by_header.values()])))
-        resolved = thresholds.for_length(length)
+        resolved = thresholds.for_length(length, with_fallback=config.fallback_cut and gap_method == 'global')
         if resolved.scaled_defaults:
             logger.warning(f"Median length {length} bp is outside the full-ITS range the default "
                            f"thresholds are set for, so they were scaled with length. Set the "
                            f"mismatch counts for this locus explicitly.")
         logger.info(f"Thresholds in mismatches at median length {length}: "
                     f"min_split {resolved.min_split}, max_lump {resolved.max_lump}, "
-                    f"close {resolved.close}, placement margin {resolved.placement_margin}")
+                    f"close {resolved.close}, placement margin {resolved.placement_margin}, "
+                    f"fallback cut {'off' if resolved.fallback_cut is None else resolved.fallback_cut}")
         min_split, max_lump = resolved.min_split_cutoff, resolved.max_lump_cutoff
         close_threshold = resolved.close_cutoff
         placement_margin, gap_cap = resolved.placement_margin_cutoff, resolved.gap_cap

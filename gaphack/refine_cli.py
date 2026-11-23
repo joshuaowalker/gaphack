@@ -274,7 +274,7 @@ def generate_refinement_summary(
     lines.append("-" * 60)
     thresholds = refinement_info.summary_stats.get('thresholds', {}) if refinement_info else {}
     for name, value in thresholds.items():
-        lines.append(f"{name}: {value}")
+        lines.append(f"{name}: {'off' if value is None else value}")
     lines.append(f"target_percentile: {parameters['target_percentile']}")
     lines.append(f"gap_method: {parameters.get('gap_method', 'global')}")
     if parameters.get('gap_method') == 'local':
@@ -311,6 +311,10 @@ def generate_refinement_summary(
         }
         lines.append(f"Convergence: {reason_display.get(convergence_reason, convergence_reason)}")
         lines.append(f"Converged scopes: {converged_scopes}")
+        if thresholds.get('fallback_cut_mismatches') is not None:
+            lines.append(f"Scope results without a barcode gap, cut at "
+                         f"{thresholds['fallback_cut_mismatches']} mismatches: "
+                         f"{refinement_info.summary_stats.get('scopes_cut_without_gap', 0)}")
         lines.append("")
 
         clusters_before = refinement_info.summary_stats.get('clusters_before', 0)
@@ -611,6 +615,15 @@ def main():
                        help='A singleton joins its nearest cluster only if that cluster is at least '
                             'N mismatches closer than the runner-up (default: 4 at median lengths '
                             'of 500-699 bp, scaled with length outside that range)')
+    parser.add_argument('--fallback-cut-mismatches', type=_mismatch_count, default=None, metavar='N',
+                       help='Where no way of splitting a neighborhood shows a barcode gap, clusters '
+                            'up to N mismatches apart merge and the rest stay apart. From '
+                            '--min-split-mismatches to --max-lump-mismatches (default: 8 at median '
+                            'lengths of 500-699 bp, scaled with length outside that range). Used '
+                            'with --gap-method global')
+    parser.add_argument('--no-fallback-cut', action='store_true',
+                       help='Where there is no barcode gap, keep the partition with the least '
+                            'negative gap, as before 0.8.0')
     parser.add_argument('--min-split', default=None, help=argparse.SUPPRESS)  # replaced, see below
     parser.add_argument('--max-lump', default=None, help=argparse.SUPPRESS)  # replaced, see below
     parser.add_argument('--target-percentile', type=int, default=95,
@@ -700,6 +713,10 @@ def main():
         parser.error("use --close-mismatches or the deprecated --close-threshold, not both")
     if args.close_threshold is not None and args.close_threshold < 0:
         parser.error("--close-threshold must be >= 0")
+    if args.no_fallback_cut and args.fallback_cut_mismatches is not None:
+        parser.error("use --fallback-cut-mismatches or --no-fallback-cut, not both")
+    if args.fallback_cut_mismatches is not None and args.gap_method != 'global':
+        parser.error("--fallback-cut-mismatches needs --gap-method global")
 
     # Configure logging
     logging.basicConfig(
@@ -806,7 +823,8 @@ def main():
             split_pass=not args.no_split_pass,
             placement=not args.no_placement,
             distance_cache=args.distance_cache,
-            partial_fraction=args.set_aside_partials
+            partial_fraction=args.set_aside_partials,
+            fallback_cut=not args.no_fallback_cut
         )
 
         refinement_id_generator = ClusterIDGenerator(stage_name="refined", refinement_count=0)
@@ -817,7 +835,8 @@ def main():
             max_lump=args.max_lump_mismatches,
             close=args.close_mismatches,
             placement_margin=args.placement_margin_mismatches,
-            legacy_close_fraction=args.close_threshold
+            legacy_close_fraction=args.close_threshold,
+            fallback_cut=args.fallback_cut_mismatches
         )
 
         refinement_start = time.time()

@@ -51,9 +51,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **gaphack-refine adds two final stages**: a split pass that keeps a split only when its
   parts have a real P95 barcode gap (`--no-split-pass` to skip), and placement of singletons
   into a clearly nearest cluster (`--no-placement` to skip).
+- **gaphack-refine cuts a neighborhood that has no barcode gap at a fixed distance**
+  (`--fallback-cut-mismatches`, default 8; `--no-fallback-cut` for the earlier behavior). When
+  no way of splitting a refinement scope gives a positive gap, gapHACk keeps the least negative
+  one, which in practice is the fast-merge partition: a cut at `--min-split-mismatches`. That
+  broke a 449-sequence neighborhood around one wide species into 61 clusters and 32 singletons.
+  Such a scope is now cut where clusters are more than 8 mismatches apart, and a scope that
+  merged into one cluster stays whole. On five ITS test sets, 11% to 34% of the scope results
+  with more than one cluster had no gap. With the cut, four sets of 4,610 to 21,839 sequences
+  split fewer supertree clades (41 to 35, 108 to 90, 279 to 229 and 148 to 123), with equal or
+  better agreement with curated names. Used with `--gap-method global`. The other gapHACk
+  tools are unchanged.
 - `gaphack-refine --max-iterations` now defaults to 20 (was 10).
-- The previous algorithm is `--distance spoa --accept all --no-split-pass --no-placement`,
-  except that its thresholds are whole numbers of mismatches at each scope's median length.
+- The previous algorithm is `--distance spoa --accept all --no-split-pass --no-placement
+  --no-fallback-cut`, except that its thresholds are whole numbers of mismatches at each
+  scope's median length.
   The `refine_clusters` library defaults are unchanged.
 - **gaphack-refine clusters each scope in a single process**: refinement used to start a new
   process pool for every scope, and on macOS each worker re-imports numpy and gaphack. Scopes

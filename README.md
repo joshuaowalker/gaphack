@@ -283,10 +283,17 @@ gaphack-refine sets its distance thresholds as whole numbers of mismatches, beca
 | `--max-lump-mismatches` | 12 | Clusters farther apart are never merged |
 | `--close-mismatches` | `--max-lump-mismatches` | Clusters within this distance are found as neighbors |
 | `--placement-margin-mismatches` | 4 | How much closer a singleton must be to its nearest cluster than to the runner-up |
+| `--fallback-cut-mismatches` | 8 | Where a neighborhood shows no barcode gap, clusters up to this far apart merge |
 
 These defaults are for full ITS (median lengths of 500 to 699 bp). At other median lengths they scale with length and a warning asks you to set counts for that locus. Counts you give are used as they are. `--set-aside-partials` applies the max-lump threshold as a proportion, because a partial's distances are measured over its own overlap.
 
 These options replace `--min-split` and `--max-lump` in gaphack-refine. `--close-threshold` still works but is deprecated: it is rounded to mismatches at the median length and is never below `--max-lump-mismatches`. The other gapHACk tools still use fractions, and their default `--min-split` of 0.005 is about 3 mismatches on full ITS, so gaphack-refine's default is one mismatch higher.
+
+##### Neighborhoods Without a Barcode Gap
+
+gapHACk keeps the partition with the widest barcode gap. Some neighborhoods have none: a single species wider than `--min-split-mismatches`, or close species whose distances overlap. There the widest "gap" is only the least negative one, which in practice belongs to the partition from the first merge step, so a wide species comes out as dozens of small clusters.
+
+gaphack-refine cuts such a neighborhood at a fixed distance instead: clusters up to `--fallback-cut-mismatches` apart (at the target percentile) merge, and the rest stay apart. A neighborhood that merged into a single cluster stays whole. The count must lie from `--min-split-mismatches` to `--max-lump-mismatches`. `--no-fallback-cut` keeps the least negative gap. The cut is used with the default `--gap-method global`.
 
 ##### Acceptance and Final Stages
 
@@ -296,7 +303,7 @@ After refinement, two final stages run:
 - **Split pass** (`--no-split-pass` to skip): re-clusters each cluster alone and keeps a split only if its parts are separated by a real P95 barcode gap. This recovers species that one scope-wide threshold kept together.
 - **Singleton placement** (`--no-placement` to skip): moves a singleton into its nearest cluster when it is within `--max-lump-mismatches` and clearly closer to that cluster than to any other.
 
-To run the previous algorithm: `--distance spoa --accept all --no-split-pass --no-placement`. Its thresholds are still whole numbers of mismatches, applied at each scope's median length.
+To run the previous algorithm: `--distance spoa --accept all --no-split-pass --no-placement --no-fallback-cut`. Its thresholds are still whole numbers of mismatches, applied at each scope's median length.
 
 ##### Partial Sequences
 
@@ -570,6 +577,7 @@ This approach is useful for:
 - `knn_neighbors` (default: 20): K for K-NN cluster proximity graph
 - `search_method` (CLI default: "vsearch", library default: "blast"): Search method for proximity graph ("blast" or "vsearch")
 - `random_seed` (default: None): Random seed for reproducibility (None = deterministic based on reclustering counts)
+- `fallback_cut` (CLI default: on at 8 mismatches, library default: off): Cut a scope with no barcode gap at a fixed distance
 
 ### Output Formats
 
