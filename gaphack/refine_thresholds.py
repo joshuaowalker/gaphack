@@ -25,6 +25,9 @@ DEFAULT_PLACEMENT_MARGIN = 4
 # negative gap, with equal or better agreement with curated names. 9 was not clearly different,
 # and a cut near 10 lumped close species in one family.
 DEFAULT_FALLBACK_CUT = 8
+# After the fallback cut, clusters of the scope are merged unless a barcode gap of at least this
+# many mismatches separates them (the split pass asks the same of the parts it keeps apart)
+MERGE_MIN_GAP = 1
 
 
 def _default_count(count: int, length: int) -> int:
@@ -45,6 +48,8 @@ class ResolvedThresholds:
     # A scope in which no partition has a barcode gap is cut here: clusters up to this many
     # mismatches apart merge, the rest stay apart. None keeps gapHACk's own choice.
     fallback_cut: Optional[int] = None
+    # After that cut, merge the scope's clusters that no barcode gap separates
+    fallback_merge: bool = False
 
     @property
     def min_split_cutoff(self) -> float:
@@ -83,11 +88,23 @@ class ResolvedThresholds:
         """The fallback cut for a scope whose distances are normalized by ``length``."""
         return None if self.fallback_cut is None else mismatch_threshold(self.fallback_cut, length)
 
+    @property
+    def fallback_cutoff(self) -> Optional[float]:
+        """The fallback cut at the whole-set length, for cutting a finished cluster into pieces."""
+        return self.scope_fallback_cutoff(self.length)
+
+    def scope_merge_gap(self, length: int) -> Optional[float]:
+        """After the fallback cut, two clusters with a barcode gap below this are merged
+        (None: no merging). Compared with < on a difference of distances, so it sits just below
+        the count."""
+        return (MERGE_MIN_GAP - 1e-6) / length if self.fallback_merge else None
+
     def as_dict(self) -> Dict[str, Optional[int]]:
         return {"median_length": self.length, "min_split_mismatches": self.min_split,
                 "max_lump_mismatches": self.max_lump, "close_mismatches": self.close,
                 "placement_margin_mismatches": self.placement_margin,
-                "fallback_cut_mismatches": self.fallback_cut}
+                "fallback_cut_mismatches": self.fallback_cut,
+                "fallback_merge": self.fallback_merge}
 
 
 @dataclass(frozen=True)
@@ -114,11 +131,16 @@ class MismatchThresholds:
         if self.close is not None and self.legacy_close_fraction is not None:
             raise ValueError("Give close or legacy_close_fraction, not both")
 
-    def for_length(self, length: int, with_fallback: bool = True) -> ResolvedThresholds:
+    def for_length(self, length: int, with_fallback: bool = True,
+                   with_merge: bool = False) -> ResolvedThresholds:
         """The counts for a data set with this median length.
 
         ``with_fallback=False`` leaves the fallback cut out (``fallback_cut`` is None).
+        ``with_merge`` turns on the merge that follows the fallback cut; it needs the cut.
         """
+        if with_merge and not with_fallback:
+            raise ValueError("The merge of clusters without a barcode gap follows the fallback cut: "
+                             "it cannot be used without it")
         min_split = _default_count(DEFAULT_MIN_SPLIT, length) if self.min_split is None else self.min_split
         max_lump = _default_count(DEFAULT_MAX_LUMP, length) if self.max_lump is None else self.max_lump
         margin = (_default_count(DEFAULT_PLACEMENT_MARGIN, length)
@@ -148,4 +170,4 @@ class MismatchThresholds:
         in_range = FULL_ITS_LENGTHS[0] <= length <= FULL_ITS_LENGTHS[1]
         return ResolvedThresholds(length, min_split, max_lump, close, margin,
                                   scaled_defaults=uses_default and not in_range,
-                                  fallback_cut=fallback_cut)
+                                  fallback_cut=fallback_cut, fallback_merge=with_merge)

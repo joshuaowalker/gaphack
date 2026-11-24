@@ -74,13 +74,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   identical. A 449-sequence input took about 3 s instead of 265 s, and a 500-sequence one 8 s
   instead of 35 s, most of it now the alignment. It runs in one process and ignores
   `--threads`. The local gap, the default, is unchanged.
+- **gaphack-refine reports a neighborhood without a barcode gap at two levels.** After the
+  fallback cut, clusters that no barcode gap separates are merged again (gap: the 5th percentile
+  of the distances between two clusters minus the larger of their 95th-percentile widths; a
+  merge needs a gap under one mismatch and a linkage within `--max-lump-mismatches`). The
+  clusters written as FASTA files are these merged groups. `cluster_pieces.tsv` lists what the
+  cut makes of each cluster taken alone, and `cluster_summary.tsv` gives each cluster's width,
+  nearest cluster and the gap to it, in mismatches. A fixed cut could not serve every lineage:
+  on test sets from two families, one wanted 12 mismatches and the other 8, and distances alone
+  did not tell a wide species from a group of close ones. On five ITS test sets of 334 to
+  21,839 sequences the clusters split fewer supertree clades than the cut alone (35 to 25, 90
+  to 87, 229 to 205 and 123 to 49). Agreement with curated names (adjusted Rand index) rose
+  from 0.725 to 0.955 in a family with wide species and fell from 0.864 to 0.801 in a family
+  with a group of close species, where the pieces give 0.874. `--no-fallback-merge` keeps the
+  cut alone.
+- **`gaphack-refine --max-scope-size` now defaults to 1000** (was 300). With a limit of 300, a
+  species of more sequences than that could never be seen whole, and results depended on the
+  limit. From 750 up they did not, on any of the five test sets.
 - **`gaphack-refine --split-max-size N`** (default 300): the largest cluster the split pass
   examines. This limit used to follow `--max-scope-size`. The split pass uses the local gap,
   which slows steeply with cluster size, so a larger scope limit no longer makes it slower.
 - `gaphack-refine --max-iterations` now defaults to 20 (was 10).
 - The previous algorithm is `--distance spoa --accept all --no-split-pass --no-placement
-  --no-fallback-cut`, except that its thresholds are whole numbers of mismatches at each
-  scope's median length.
+  --no-fallback-cut --max-scope-size 300`, except that its thresholds are whole numbers of
+  mismatches at each scope's median length.
   The `refine_clusters` library defaults are unchanged.
 - **gaphack-refine clusters each scope in a single process**: refinement used to start a new
   process pool for every scope, and on macOS each worker re-imports numpy and gaphack. Scopes
