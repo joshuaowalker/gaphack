@@ -317,6 +317,9 @@ def generate_refinement_summary(
             lines.append(f"Scope results without a barcode gap, cut at "
                          f"{thresholds['fallback_cut_mismatches']} mismatches: "
                          f"{refinement_info.summary_stats.get('scopes_cut_without_gap', 0)}")
+            if thresholds.get('fallback_merge'):
+                lines.append(f"  of which clusters without a gap between them were merged: "
+                             f"{refinement_info.summary_stats.get('scopes_merged_without_gap', 0)}")
         lines.append("")
 
         clusters_before = refinement_info.summary_stats.get('clusters_before', 0)
@@ -367,6 +370,12 @@ def generate_refinement_summary(
     if final_state.get('unassigned_file'):
         lines.append(f"Unassigned file: Yes ({final_state.get('unassigned_count', 0)} sequences)")
     lines.append(f"Cluster mapping: cluster_mapping.txt")
+    pieces = refinement_info.summary_stats.get('pieces') if refinement_info else None
+    if pieces:
+        lines.append(f"Cluster table: cluster_summary.tsv (width, nearest cluster and gap, in mismatches)")
+        lines.append(f"Pieces: cluster_pieces.tsv ({pieces['clusters_with_pieces']} clusters, holding "
+                     f"{pieces['sequences_in_them']} sequences, are divided by a cut at "
+                     f"{pieces['cut_mismatches']} mismatches)")
     lines.append(f"Renumbering: {'Enabled (by size, largest first)' if parameters.get('renumber', True) else 'Disabled (IDs preserved)'}")
     lines.append("")
 
@@ -392,6 +401,43 @@ def generate_refinement_summary(
         lines.append(f"Conflicts resolved: {initial_state['conflicts_count']} → {final_state['conflicts_remaining']}")
 
     return '\n'.join(lines)
+
+
+def write_cluster_tables(output_dir: Path, clusters: Dict[str, List[str]], refinement_info,
+                         id_mapping: Dict[str, str]) -> bool:
+    """Write cluster_summary.tsv (one row per cluster) and cluster_pieces.tsv (one row per
+    sequence: its cluster and its piece of that cluster at the fallback cut), if refinement
+    produced them. Distances are in mismatches. Returns whether the tables were written."""
+    table = getattr(refinement_info, 'cluster_table', None)
+    pieces = getattr(refinement_info, 'cluster_pieces', None)
+    if table is None or pieces is None:
+        return False
+
+    def shown(value, digits=1):
+        return "" if value is None else f"{value:.{digits}f}"
+
+    final_id = lambda cid: id_mapping.get(cid, cid)
+    described = {record["cluster"]: record for record in table}
+    with open(output_dir / "cluster_summary.tsv", "w") as f:
+        f.write("cluster\tsequences\tpieces\tlargest_piece\twidth\tnearest_cluster\tnearest_distance\tgap\n")
+        for cid in sorted(clusters, key=final_id):
+            # A cluster made after the description (an unplaced partial) has only its size
+            record = described.get(cid, {})
+            nearest = record.get("nearest_cluster")
+            f.write("\t".join([final_id(cid), str(len(clusters[cid])), str(record.get("pieces", "")),
+                               str(record.get("largest_piece", "")), shown(record.get("width")),
+                               "" if nearest is None else final_id(nearest),
+                               shown(record.get("nearest_distance")), shown(record.get("gap"))]) + "\n")
+    piece_of = {header: number for parts in pieces.values()
+                for number, part in enumerate(parts, start=1) for header in part}
+    with open(output_dir / "cluster_pieces.tsv", "w") as f:
+        f.write("sequence\tcluster\tpiece\n")
+        for cid in sorted(clusters, key=final_id):
+            members = clusters[cid]
+            # Largest piece first; a sequence placed after the pieces were made has none
+            for header in sorted(members, key=lambda h: (piece_of.get(h, len(members) + 1), h)):
+                f.write(f"{header}\t{final_id(cid)}\t{piece_of.get(header, '')}\n")
+    return True
 
 
 def write_output_clusters(
@@ -626,6 +672,10 @@ def main():
     parser.add_argument('--no-fallback-cut', action='store_true',
                        help='Where there is no barcode gap, keep the partition with the least '
                             'negative gap, as before 0.8.0')
+    parser.add_argument('--no-fallback-merge', action='store_true',
+                       help='After the fallback cut, leave the clusters as the cut made them. By '
+                            'default, clusters that no barcode gap separates are merged again, '
+                            'and cluster_pieces.tsv lists what the cut makes of each cluster')
     parser.add_argument('--min-split', default=None, help=argparse.SUPPRESS)  # replaced, see below
     parser.add_argument('--max-lump', default=None, help=argparse.SUPPRESS)  # replaced, see below
     parser.add_argument('--target-percentile', type=int, default=95,
@@ -656,8 +706,9 @@ def main():
                             'pure-gap behavior.')
 
     # Advanced refinement parameters
-    parser.add_argument('--max-scope-size', type=int, default=300,
-                       help='Maximum sequences for full gapHACk refinement (default: 300)')
+    parser.add_argument('--max-scope-size', type=int, default=1000,
+                       help='Maximum sequences in one refinement neighborhood (default: 1000). A '
+                            'species with more sequences than this cannot be seen whole')
 
     # Distances, acceptance and final stages
     parser.add_argument('--distance', choices=['affine', 'spoa'], default='affine',
@@ -833,7 +884,9 @@ def main():
             distance_cache=args.distance_cache,
             partial_fraction=args.set_aside_partials,
             fallback_cut=not args.no_fallback_cut,
-            split_max_size=args.split_max_size
+            split_max_size=args.split_max_size,
+            fallback_merge=not (args.no_fallback_cut or args.no_fallback_merge
+                                or args.gap_method != 'global')
         )
 
         refinement_id_generator = ClusterIDGenerator(stage_name="refined", refinement_count=0)
@@ -910,6 +963,8 @@ def main():
             header_mapping=header_mapping,
             renumber=renumber
         )
+
+        write_cluster_tables(final_output_dir, current_clusters, refinement_info, id_mapping)
 
         partial_records = getattr(refinement_info, 'partial_placements', None)
         if partial_records:

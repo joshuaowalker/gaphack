@@ -13,6 +13,7 @@ This file contains development notes and future considerations for the gapHACk p
 ### Key Files by Functionality
 - **Core clustering**: `core.py` (main algorithm + DistanceCache)
 - **Global gap from distance counts**: `gap_histogram.py` (`HistogramGapClustering`, used by refinement scopes and by `gaphack --gap-method global`)
+- **Neighborhoods without a barcode gap**: `refine_nogap.py` (merge of gapless clusters, pieces, per-cluster width and gap)
 - **Target mode**: `target_clustering.py`
 - **Refinement orchestration**: `cluster_refinement.py` (iterative neighborhood-based refinement)
 - **Refinement types**: `refinement_types.py` (ClusterIDGenerator, ProcessingStageInfo, cluster ID utilities)
@@ -227,6 +228,17 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
   = max_lump = the cut, unless it merged into one cluster. `RefinementConfig.fallback_cut` is off
   by default and the CLI turns it on (`--no-fallback-cut`). `core.py` and the other tools are
   not involved
+- `refine_nogap.py`: **merge after the cut, and two output levels**. A fixed cut cannot suit
+  every lineage (on the fidelity sets Mycenaceae wanted 12 mismatches and Cortinariaceae 8), and
+  ITS distances do not tell one wide species from a group of close ones. So after the fallback
+  cut, `merge_without_gap` joins the scope's clusters that no barcode gap separates (P5 between
+  minus the larger P95 width under one mismatch, P95 linkage within max_lump; worst gap first,
+  ties in row order). The clusters are these merged groups; `cluster_pieces` cuts each finished
+  cluster alone at the fallback cut for the second level (`cluster_pieces.tsv`), and
+  `describe_clusters` gives width, nearest cluster and gap (`cluster_summary.tsv`). Neither
+  level is right for every family: score both (the harness's `score_levels.py`).
+  `RefinementConfig.fallback_merge` is off by default and the CLI turns it on
+  (`--no-fallback-merge`)
 - `gap_histogram.py::HistogramGapClustering` clusters every scope. It is `GapOptimizedClustering`
   with the global gap read from counts of each distinct distance instead of sorted lists of all
   distances: the same merges and the same result, without the steep cost of a large scope (300
@@ -241,6 +253,10 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
 - `refine_final.py`: gap-checked split pass, then singleton placement
 - `refine_partials.py`: opt-in set-aside and placement of partial sequences
 - `--search-method vsearch` builds the proximity graph (`RefinementConfig` still defaults to BLAST)
+- `--max-scope-size` defaults to 1000 (`RefinementConfig.max_full_gaphack_size` stays 300). At 300
+  a species with more sequences could never share one scope, and results depended on the limit;
+  from 750 up they did not. `--split-max-size` (300) keeps the split pass, which uses the slow
+  local gap, from following it
 - `refine_thresholds.py`: **CLI thresholds are whole numbers of mismatches** (min-split 4,
   max-lump 12, close = max-lump, placement margin 4, fallback cut 8). Store distances are mismatches / median
   length, so a fractional threshold lands on different counts at nearby lengths. On the fidelity
@@ -374,9 +390,11 @@ The refinement system includes infrastructure for incremental/streaming clusteri
 ### Known Limitations and Improvement Opportunities
 
 **Current Constraints**:
-1. **Scope size limits**: Max 300 sequences for full gapHACk refinement
-   - Larger scopes could improve quality but increase runtime
-   - Consider hierarchical refinement for larger scopes
+1. **Split pass size limit**: the split pass re-clusters clusters of up to 300 sequences with
+   the local gap, which still builds sorted distance lists (minutes and gigabytes for one
+   300-sequence cluster). Larger clusters are not checked
+   - The count technique of `gap_histogram.py` would work for the local gap too
+   - Scope size is no longer the limit: scopes use the global gap from distance counts
 
 2. **Fixed K for K-NN graph**: Currently k=20 for all datasets
    - Dense datasets might benefit from higher K

@@ -293,7 +293,19 @@ These options replace `--min-split` and `--max-lump` in gaphack-refine. `--close
 
 gapHACk keeps the partition with the widest barcode gap. Some neighborhoods have none: a single species wider than `--min-split-mismatches`, or close species whose distances overlap. There the widest "gap" is only the least negative one, which in practice belongs to the partition from the first merge step, so a wide species comes out as dozens of small clusters.
 
-gaphack-refine cuts such a neighborhood at a fixed distance instead: clusters up to `--fallback-cut-mismatches` apart (at the target percentile) merge, and the rest stay apart. A neighborhood that merged into a single cluster stays whole. The count must lie from `--min-split-mismatches` to `--max-lump-mismatches`. `--no-fallback-cut` keeps the least negative gap. The cut is used with the default `--gap-method global`.
+gaphack-refine handles such a neighborhood in two steps, and reports the result at two levels.
+
+1. **Cut.** The neighborhood is cut at a fixed distance: clusters up to `--fallback-cut-mismatches` apart (at the target percentile) merge, and the rest stay apart. A neighborhood that merged into a single cluster stays whole. The count must lie from `--min-split-mismatches` to `--max-lump-mismatches`.
+2. **Merge.** No fixed cut suits every lineage: one that keeps close species apart also breaks a species wider than the cut. So the pieces are merged again wherever no barcode gap separates two of them. The gap between two clusters is the 5th percentile of the distances between them minus the larger of their widths (the 95th percentile of the distances within each). While some pair has a gap under one mismatch and a 95th-percentile linkage within `--max-lump-mismatches`, the pair with the smallest gap is merged.
+
+ITS distances alone cannot tell one wide species from a group of close species: in both, the pieces overlap. So the output has two levels:
+
+- **Clusters** (the FASTA files): groups that no barcode gap divides. On a test set from a family with wide species, this level agreed far better with curated names (adjusted Rand index 0.955, against 0.725 for the cut alone).
+- **Pieces** (`cluster_pieces.tsv`): what the cut makes of each cluster taken alone. On a test set from a family with a group of close species, the clusters lumped that group (0.801) and the pieces kept it apart (0.874).
+
+`cluster_pieces.tsv` has one row per sequence: `sequence`, `cluster`, `piece` (numbered within the cluster, largest first). `cluster_summary.tsv` has one row per cluster, with distances in mismatches: `sequences`, `pieces`, `largest_piece`, `width` (95th percentile of the distances within the cluster), `nearest_cluster`, `nearest_distance` (5th percentile of the distances to it) and `gap` (that distance minus the larger of the two widths). A gap of at least 1 means a barcode gap separates the cluster from its nearest neighbor. A cluster with one piece is not divided by the cut.
+
+`--no-fallback-merge` skips the merge, so the clusters of such a neighborhood are the pieces. `--no-fallback-cut` skips both steps and keeps the least negative gap. Both steps are used with the default `--gap-method global`.
 
 ##### Acceptance and Final Stages
 
@@ -303,7 +315,7 @@ After refinement, two final stages run:
 - **Split pass** (`--no-split-pass` to skip): re-clusters each cluster alone and keeps a split only if its parts are separated by a real P95 barcode gap. This recovers species that one scope-wide threshold kept together. It looks at clusters of up to `--split-max-size` sequences (default 300): it uses the local gap, which slows steeply with size, so this limit does not follow `--max-scope-size`.
 - **Singleton placement** (`--no-placement` to skip): moves a singleton into its nearest cluster when it is within `--max-lump-mismatches` and clearly closer to that cluster than to any other.
 
-To run the previous algorithm: `--distance spoa --accept all --no-split-pass --no-placement --no-fallback-cut`. Its thresholds are still whole numbers of mismatches, applied at each scope's median length.
+To run the previous algorithm: `--distance spoa --accept all --no-split-pass --no-placement --no-fallback-cut --max-scope-size 300`. Its thresholds are still whole numbers of mismatches, applied at each scope's median length.
 
 ##### Partial Sequences
 
@@ -371,6 +383,8 @@ refined/
 │   ├── cluster_00002.fasta
 │   ├── ...
 │   ├── cluster_mapping.txt       # Original → final cluster ID mapping
+│   ├── cluster_summary.tsv       # Per cluster: size, pieces, width, nearest cluster, gap
+│   ├── cluster_pieces.tsv        # Per sequence: its cluster and its piece of that cluster
 │   └── refine_summary.txt        # Detailed summary report
 ├── latest -> 20251013_143022/    # Symlink to most recent
 └── state.json                     # Checkpoint state (if checkpointing enabled)
@@ -572,13 +586,14 @@ This approach is useful for:
 
 - `close_threshold` (required): Distance threshold for finding nearby clusters during refinement
 - `max_iterations` (CLI default: 20, library default: 10): Maximum refinement iterations before stopping
-- `max_scope_size` (default: 300): Maximum sequences for full gapHACk refinement within a single scope
+- `max_scope_size` (CLI default: 1000, library default: 300): Maximum sequences for full gapHACk refinement within a single scope
 - `split_max_size` (CLI default: 300, library default: `max_scope_size`): Largest cluster the split pass examines
 - `checkpoint_frequency` (default: 0): Checkpoint every N iterations (0=disabled)
 - `knn_neighbors` (default: 20): K for K-NN cluster proximity graph
 - `search_method` (CLI default: "vsearch", library default: "blast"): Search method for proximity graph ("blast" or "vsearch")
 - `random_seed` (default: None): Random seed for reproducibility (None = deterministic based on reclustering counts)
 - `fallback_cut` (CLI default: on at 8 mismatches, library default: off): Cut a scope with no barcode gap at a fixed distance
+- `fallback_merge` (CLI default: on, library default: off): After that cut, merge clusters that no barcode gap separates, and report each cluster's pieces
 
 ### Output Formats
 

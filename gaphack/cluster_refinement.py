@@ -634,7 +634,8 @@ class RefinementConfig:
                  distance_cache: Optional[Path] = None,
                  partial_fraction: Optional[float] = None,
                  fallback_cut: bool = False,
-                 split_max_size: Optional[int] = None):
+                 split_max_size: Optional[int] = None,
+                 fallback_merge: bool = False):
         """Initialize refinement configuration.
 
         Args:
@@ -659,7 +660,13 @@ class RefinementConfig:
             split_max_size: Largest cluster the split pass re-clusters (default:
                 max_full_gaphack_size). The split pass uses the local gap, whose cost grows
                 steeply with cluster size. gaphack-refine sets 300.
+            fallback_merge: After the fallback cut, merge the scope's clusters that no barcode
+                gap separates (see refine_nogap), and report what the cut makes of each final
+                cluster (its pieces). Needs fallback_cut. gaphack-refine turns it on.
         """
+        if fallback_merge and not fallback_cut:
+            raise ValueError("fallback_merge needs fallback_cut")
+        self.fallback_merge = fallback_merge
         if split_max_size is not None and split_max_size < 1:
             raise ValueError(f"split_max_size must be at least 1, got {split_max_size}")
         self.split_max_size = split_max_size
@@ -862,8 +869,9 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
 
     Returns:
         Tuple of (cluster_dict, metadata_dict) where metadata includes gap_size, fallback_cut
-        (whether the fallback cut decided the result) and optionally distance_matrix and
-        scope_headers if return_distance_data=True
+        (whether the fallback cut decided the result), fallback_merges (how many merges
+        followed that cut) and optionally distance_matrix and scope_headers if
+        return_distance_data=True
     """
     if distance_store is not None:
         msa_provider = distance_store.scope_provider(scope_headers)
@@ -914,6 +922,7 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
     # partition: a cut at min_split, which shatters a species wider than that. Cut such a scope
     # at the fallback distance instead. A scope that merged into one cluster stays whole.
     used_fallback = False
+    fallback_merges = 0
     fallback_cutoff = (thresholds.scope_fallback_cutoff(msa_provider.normalization_length)
                        if thresholds is not None else None)
     if fallback_cutoff is not None and gap_method == 'global':
@@ -926,6 +935,16 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
                 gap_method='global', tie_break_epsilon=tie_break_epsilon, single_process=True
             ).cluster(distance_matrix, normalization_length=msa_provider.normalization_length)
             used_fallback = True
+            # A cut that keeps close species apart breaks a species wider than the cut, so
+            # clusters of this scope that no barcode gap separates are merged again
+            merge_gap = thresholds.scope_merge_gap(msa_provider.normalization_length)
+            if merge_gap is not None:
+                from .refine_nogap import merge_without_gap
+                cut = [list(cluster) for cluster in final_clusters] + [[index] for index in singletons]
+                merged = merge_without_gap(cut, distance_matrix, max_lump, merge_gap, target_percentile)
+                fallback_merges = len(cut) - len(merged)
+                final_clusters = [part for part in merged if len(part) > 1]
+                singletons = [part[0] for part in merged if len(part) == 1]
 
     # Convert result to cluster dictionary format
     clusters = {}
@@ -952,7 +971,8 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
     logger.debug(f"Classic gapHACk on scope: {len(scope_sequences)} sequences → {len(clusters)} clusters, gap={gap_size:.4f}")
 
     # Build metadata dict
-    result_metadata = {'gap_size': gap_size, 'metadata': metadata, 'fallback_cut': used_fallback}
+    result_metadata = {'gap_size': gap_size, 'metadata': metadata, 'fallback_cut': used_fallback,
+                       'fallback_merges': fallback_merges}
 
     # Include distance data if requested
     if return_distance_data:
@@ -1159,6 +1179,7 @@ def iterative_refinement(
 
     current_clusters = all_clusters.copy()
     scopes_cut_without_gap = 0  # scope results decided by the fallback cut, over all iterations
+    scopes_merged_without_gap = 0  # of those, the ones where clusters were merged after the cut
 
     # Initialize or resume iteration state
     if resume_state:
@@ -1396,6 +1417,8 @@ def iterative_refinement(
             if metadata.get('fallback_cut'):
                 iteration_stats['scopes_cut_without_gap'] += 1
                 scopes_cut_without_gap += 1
+                if metadata.get('fallback_merges'):
+                    scopes_merged_without_gap += 1
 
             # Compute AMI between input and output
             ami = compute_ami_for_refinement(set(scope_cluster_ids), refined_clusters, current_clusters)
@@ -1414,7 +1437,10 @@ def iterative_refinement(
             elif gap_size > float('-inf'):
                 gap_info_str = f"Gap {gap_size:.4f}"
             if metadata.get('fallback_cut'):
-                gap_info_str += " (no barcode gap: fallback cut)"
+                gap_info_str += " (no barcode gap: fallback cut"
+                if metadata.get('fallback_merges'):
+                    gap_info_str += f", then {metadata['fallback_merges']} merges"
+                gap_info_str += ")"
 
             # Track best gap for this iteration
             if gap_size > iteration_stats['best_gap']:
@@ -1651,6 +1677,7 @@ def iterative_refinement(
         'iterations': global_iteration,
         'converged_scopes_count': len(converged_scopes),
         'scopes_cut_without_gap': scopes_cut_without_gap,
+        'scopes_merged_without_gap': scopes_merged_without_gap,
         'timing': timing
     })
 
@@ -1751,7 +1778,9 @@ def refine_clusters(
     if thresholds is not None:
         length = (distance_store.length if distance_store is not None
                   else int(np.median([len(s) for s in by_header.values()])))
-        resolved = thresholds.for_length(length, with_fallback=config.fallback_cut and gap_method == 'global')
+        with_fallback = config.fallback_cut and gap_method == 'global'
+        resolved = thresholds.for_length(length, with_fallback=with_fallback,
+                                         with_merge=with_fallback and config.fallback_merge)
         if resolved.scaled_defaults:
             logger.warning(f"Median length {length} bp is outside the full-ITS range the default "
                            f"thresholds are set for, so they were scaled with length. Set the "
@@ -1759,7 +1788,8 @@ def refine_clusters(
         logger.info(f"Thresholds in mismatches at median length {length}: "
                     f"min_split {resolved.min_split}, max_lump {resolved.max_lump}, "
                     f"close {resolved.close}, placement margin {resolved.placement_margin}, "
-                    f"fallback cut {'off' if resolved.fallback_cut is None else resolved.fallback_cut}")
+                    f"fallback cut {'off' if resolved.fallback_cut is None else resolved.fallback_cut}"
+                    f"{', then merging without a gap' if resolved.fallback_merge else ''}")
         min_split, max_lump = resolved.min_split_cutoff, resolved.max_lump_cutoff
         close_threshold = resolved.close_cutoff
         placement_margin, gap_cap = resolved.placement_margin_cutoff, resolved.gap_cap
@@ -1847,6 +1877,24 @@ def refine_clusters(
                 "cluster_count_change": len(final_clusters) - len(all_clusters),
                 "final_stages": final_stats,
             })
+
+        # The second level of the result: what the fallback cut makes of each finished cluster,
+        # with each cluster's width and its gap to the nearest other cluster. Partials are
+        # placed afterwards and belong to no piece
+        if store is not None and resolved is not None and resolved.fallback_cut is not None:
+            from .refine_nogap import cluster_pieces, describe_clusters
+            pieces = cluster_pieces(final_clusters, store, resolved.fallback_cutoff, target_percentile,
+                                    tie_break_epsilon)
+            tracking_info.cluster_pieces = pieces
+            tracking_info.cluster_table = describe_clusters(final_clusters, store, target_percentile, pieces)
+            divided = [cid for cid, parts in pieces.items() if len(parts) > 1]
+            tracking_info.summary_stats["pieces"] = {
+                "cut_mismatches": resolved.fallback_cut,
+                "clusters_with_pieces": len(divided),
+                "sequences_in_them": sum(len(final_clusters[cid]) for cid in divided),
+                "pieces": sum(len(parts) for parts in pieces.values()),
+            }
+            logger.info(f"Pieces at {resolved.fallback_cut} mismatches: {tracking_info.summary_stats['pieces']}")
 
         if config.partial_fraction is not None:
             from .refine_partials import place_partials
