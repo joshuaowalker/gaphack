@@ -287,6 +287,8 @@ def generate_refinement_summary(
         lines.append(f"distance: {parameters['distance']}")
         lines.append(f"accept: {parameters['accept']}")
         lines.append(f"split_pass: {parameters['split_pass']}")
+        if parameters['split_pass'] and parameters.get('split_max_size') is not None:
+            lines.append(f"split_max_size: {parameters['split_max_size']}")
         lines.append(f"placement: {parameters['placement']}")
     lines.append("")
 
@@ -667,6 +669,10 @@ def main():
                             'improve) (default: hybrid:3)')
     parser.add_argument('--no-split-pass', action='store_true',
                        help='Skip the final pass that splits clusters holding a real P95 barcode gap')
+    parser.add_argument('--split-max-size', type=int, default=300, metavar='N',
+                       help='Largest cluster the split pass examines (default: 300). It clusters '
+                            'each cluster alone with the local gap, which slows steeply with size, '
+                            'so this limit does not follow --max-scope-size')
     parser.add_argument('--no-placement', action='store_true',
                        help='Skip the final placement of singletons into their clearly nearest cluster')
     parser.add_argument('--set-aside-partials', nargs='?', type=float, const=0.75, default=None,
@@ -717,6 +723,8 @@ def main():
         parser.error("use --fallback-cut-mismatches or --no-fallback-cut, not both")
     if args.fallback_cut_mismatches is not None and args.gap_method != 'global':
         parser.error("--fallback-cut-mismatches needs --gap-method global")
+    if args.split_max_size < 1:
+        parser.error("--split-max-size must be at least 1")
 
     # Configure logging
     logging.basicConfig(
@@ -824,7 +832,8 @@ def main():
             placement=not args.no_placement,
             distance_cache=args.distance_cache,
             partial_fraction=args.set_aside_partials,
-            fallback_cut=not args.no_fallback_cut
+            fallback_cut=not args.no_fallback_cut,
+            split_max_size=args.split_max_size
         )
 
         refinement_id_generator = ClusterIDGenerator(stage_name="refined", refinement_count=0)
@@ -968,6 +977,7 @@ def main():
             'distance': args.distance,
             'accept': args.accept,
             'split_pass': not args.no_split_pass,
+            'split_max_size': args.split_max_size,
             'placement': not args.no_placement,
             'renumber': renumber
         }

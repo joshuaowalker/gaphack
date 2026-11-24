@@ -58,7 +58,7 @@ class TestFullGapHACkApplication:
         self.test_headers = ["seq_0", "seq_1", "seq_2", "seq_3"]
 
     @patch('gaphack.distance_providers.MSACachedDistanceProvider')
-    @patch('gaphack.cluster_refinement.GapOptimizedClustering')
+    @patch('gaphack.cluster_refinement.HistogramGapClustering')
     def test_apply_full_gaphack_to_scope_basic(self, mock_clustering_class, mock_msa_provider):
         """Test basic full gapHACk application to scope."""
         # Mock MSA distance provider
@@ -82,7 +82,7 @@ class TestFullGapHACkApplication:
         assert "seq_1" in cluster_values[0]
 
     @patch('gaphack.distance_providers.MSACachedDistanceProvider')
-    @patch('gaphack.cluster_refinement.GapOptimizedClustering')
+    @patch('gaphack.cluster_refinement.HistogramGapClustering')
     def test_apply_full_gaphack_to_scope_with_metadata(self, mock_clustering_class, mock_msa_provider):
         """Test full gapHACk application with metadata return."""
         # Mock MSA distance provider

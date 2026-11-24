@@ -62,6 +62,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   split fewer supertree clades (41 to 35, 108 to 90, 279 to 229 and 148 to 123), with equal or
   better agreement with curated names. Used with `--gap-method global`. The other gapHACk
   tools are unchanged.
+- **gaphack-refine clusters a neighborhood far faster**: a scope's barcode gap is now computed
+  from counts of each distinct distance instead of sorted lists of every distance. Results are
+  identical. On an 8,808-sequence ITS test set, clustering all 1,830 scopes took 2 s instead of
+  254 s, and its largest scope (378 sequences) 0.05 s instead of 36 s. With saved distances,
+  whole runs took 80 s instead of 367 s on that set, 143 s instead of 660 s on a 21,839-sequence
+  set, and 10 minutes instead of 30 on a 5,266-sequence set with two species of about 300
+  sequences, where the split pass now takes most of the time. Used with `--gap-method global`,
+  the default. The other gapHACk tools are unchanged.
+- **`gaphack-refine --split-max-size N`** (default 300): the largest cluster the split pass
+  examines. This limit used to follow `--max-scope-size`. The split pass uses the local gap,
+  which slows steeply with cluster size, so a larger scope limit no longer makes it slower.
 - `gaphack-refine --max-iterations` now defaults to 20 (was 10).
 - The previous algorithm is `--distance spoa --accept all --no-split-pass --no-placement
   --no-fallback-cut`, except that its thresholds are whole numbers of mismatches at each

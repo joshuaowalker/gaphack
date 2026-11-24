@@ -18,7 +18,7 @@ from sklearn.metrics import adjusted_mutual_info_score
 
 from .cluster_graph import ClusterGraph
 from .distance_providers import DistanceProvider
-from .core import GapOptimizedClustering
+from .gap_histogram import HistogramGapClustering
 from .refinement_types import ProcessingStageInfo, ClusterIDGenerator
 from .utils import calculate_distance_matrix
 
@@ -633,7 +633,8 @@ class RefinementConfig:
                  placement: bool = False,
                  distance_cache: Optional[Path] = None,
                  partial_fraction: Optional[float] = None,
-                 fallback_cut: bool = False):
+                 fallback_cut: bool = False,
+                 split_max_size: Optional[int] = None):
         """Initialize refinement configuration.
 
         Args:
@@ -655,7 +656,13 @@ class RefinementConfig:
             fallback_cut: Cut a scope at the thresholds' fallback cut when no way of splitting
                 it shows a barcode gap, instead of keeping the least negative gap. Needs
                 mismatch thresholds and the global gap. gaphack-refine turns it on.
+            split_max_size: Largest cluster the split pass re-clusters (default:
+                max_full_gaphack_size). The split pass uses the local gap, whose cost grows
+                steeply with cluster size. gaphack-refine sets 300.
         """
+        if split_max_size is not None and split_max_size < 1:
+            raise ValueError(f"split_max_size must be at least 1, got {split_max_size}")
+        self.split_max_size = split_max_size
         if distance_method not in ("spoa", "affine"):
             raise ValueError(f"Unknown distance method {distance_method!r}")
         self.distance_method = distance_method
@@ -883,7 +890,9 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
     # tens of sequences), so a process pool per scope costs far more than it saves: each
     # worker re-imports numpy and gaphack under macOS spawn (~0.8 s per scope, vs ~1 ms of
     # clustering for 10 sequences and 0.5 s for 100). Single-process gives identical results.
-    clusterer = GapOptimizedClustering(
+    # HistogramGapClustering is GapOptimizedClustering with the global gap read from counts of
+    # each distinct distance: the same result, without the steep cost of a large scope.
+    clusterer = HistogramGapClustering(
         min_split=min_split,
         max_lump=max_lump,
         target_percentile=target_percentile,
@@ -911,7 +920,7 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
         best = metadata.get('best_config', {})
         if best.get('gap_size', 1.0) <= NO_GAP_TOLERANCE and len(best.get('clusters', [])) > 1:
             # With no room between the thresholds, gapHACk is its fast merge run to the cut
-            final_clusters, singletons, metadata = GapOptimizedClustering(
+            final_clusters, singletons, metadata = HistogramGapClustering(
                 min_split=fallback_cutoff, max_lump=fallback_cutoff,
                 target_percentile=target_percentile, show_progress=False, logger=quiet_logger,
                 gap_method='global', tie_break_epsilon=tie_break_epsilon, single_process=True
@@ -1824,7 +1833,9 @@ def refine_clusters(
             if config.split_pass:
                 final_clusters, final_stats["split_pass"] = gap_checked_split(
                     final_clusters, store, store_min_split, max_lump, target_percentile, tie_break_epsilon,
-                    cluster_id_generator, max_size=config.max_full_gaphack_size)
+                    cluster_id_generator,
+                    max_size=(config.split_max_size if config.split_max_size is not None
+                              else config.max_full_gaphack_size))
                 logger.info(f"Split pass: {final_stats['split_pass']}")
             if config.placement:
                 final_clusters, final_stats["singletons_placed"] = place_singletons(

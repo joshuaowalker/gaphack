@@ -319,6 +319,7 @@ class TestMismatchThresholds:
         (["--close-threshold", "0.02", "--close-mismatches", "12"], "not both"),
         (["--no-fallback-cut", "--fallback-cut-mismatches", "8"], "not both"),
         (["--fallback-cut-mismatches", "8", "--gap-method", "local"], "--gap-method global"),
+        (["--split-max-size", "0"], "--split-max-size"),
     ])
     def test_cli_rejects_fractions_and_conflicts(self, args, expected, tmp_path, monkeypatch, capsys):
         from gaphack import refine_cli
@@ -437,7 +438,7 @@ class TestFallbackCut:
                 everything = list(range(len(matrix)))
                 return [everything], [], {"best_config": {"clusters": [everything], "gap_size": 0.0}}
 
-        monkeypatch.setattr(cluster_refinement, "GapOptimizedClustering", OneCluster)
+        monkeypatch.setattr(cluster_refinement, "HistogramGapClustering", OneCluster)
         clusters, metadata = self._scope(self._line(range(10)), fallback_cut=3)
         assert clusters == [list(range(10))] and not metadata["fallback_cut"]
         assert len(calls) == 1      # the cut, which would split this scope, was never run
@@ -655,6 +656,31 @@ class TestContextFreeRefinement:
         assert info.summary_stats["thresholds"]["fallback_cut_mismatches"] == 8
         assert info.summary_stats["scopes_cut_without_gap"] >= 0
         assert sorted(h for m in with_cut.values() for h in m) == sorted(headers)
+
+    def test_split_pass_has_its_own_size_limit(self, monkeypatch):
+        from gaphack import refine_final
+        from gaphack.cluster_refinement import RefinementConfig, refine_clusters
+        sequences, headers = self._load()
+        half = len(headers) // 2
+        start = {"start_a": headers[:half], "start_b": headers[half:]}
+        limits = []
+        split = refine_final.gap_checked_split
+
+        def recording(*args, max_size, **kwargs):
+            limits.append(max_size)
+            return split(*args, max_size=max_size, **kwargs)
+
+        monkeypatch.setattr(refine_final, "gap_checked_split", recording)
+        for split_max_size in (None, 7):
+            config = RefinementConfig(max_full_gaphack_size=250, max_iterations=20, search_method="vsearch",
+                                      distance_method="affine", accept="hybrid:3", split_pass=True,
+                                      placement=True, split_max_size=split_max_size)
+            refined, _ = refine_clusters(all_clusters=start, sequences=sequences, headers=headers,
+                                         min_split=0.005, max_lump=0.02, target_percentile=95, config=config)
+            assert sorted(h for m in refined.values() for h in m) == sorted(headers)
+        assert limits == [250, 7]       # follows the scope limit unless set
+        with pytest.raises(ValueError, match="split_max_size"):
+            RefinementConfig(split_max_size=0)
 
     def test_partials_are_set_aside_and_every_sequence_is_kept(self, tmp_path):
         from gaphack.cluster_refinement import RefinementConfig, refine_clusters
