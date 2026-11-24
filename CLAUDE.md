@@ -12,6 +12,7 @@ This file contains development notes and future considerations for the gapHACk p
 
 ### Key Files by Functionality
 - **Core clustering**: `core.py` (main algorithm + DistanceCache)
+- **Global gap from distance counts**: `gap_histogram.py` (`HistogramGapClustering`, used by refinement scopes)
 - **Target mode**: `target_clustering.py`
 - **Refinement orchestration**: `cluster_refinement.py` (iterative neighborhood-based refinement)
 - **Refinement types**: `refinement_types.py` (ClusterIDGenerator, ProcessingStageInfo, cluster ID utilities)
@@ -222,10 +223,19 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
 - `cluster_refinement.py::apply_full_gaphack_to_scope_with_metadata`: **fallback cut**. When a
   scope's best global gap is not positive, gapHACk's own choice (the least negative gap) is in
   practice a cut at min_split, which shatters wide species. The scope is clustered again as a
-  plain cut at `fallback_cut` mismatches (default 8), by `GapOptimizedClustering` with min_split
+  plain cut at `fallback_cut` mismatches (default 8), by a second clustering with min_split
   = max_lump = the cut, unless it merged into one cluster. `RefinementConfig.fallback_cut` is off
   by default and the CLI turns it on (`--no-fallback-cut`). `core.py` and the other tools are
   not involved
+- `gap_histogram.py::HistogramGapClustering` clusters every scope. It is `GapOptimizedClustering`
+  with the global gap read from counts of each distinct distance instead of sorted lists of all
+  distances: the same merges and the same result, without the steep cost of a large scope (300
+  sequences: 0.06 s instead of 150 s). It overrides four steps of `GapOptimizedClustering.cluster()`
+  (`_find_next_merge_candidate`, `_perform_cluster_merge`, `_make_gap_calculator`,
+  `_find_best_gap_merge`), so a change to that loop or to the percentile arithmetic in `core.py`
+  must keep the two in step; `tests/test_gap_histogram.py` compares them. Runs it cannot describe
+  (local gap, asymmetric or non-float64 matrix, infinite distances, more than 4,096 distinct
+  values) go through the parent class unchanged. `gaphack` itself still uses the sorted lists
 - `refine_final.py`: gap-checked split pass, then singleton placement
 - `refine_partials.py`: opt-in set-aside and placement of partial sequences
 - `--search-method vsearch` builds the proximity graph (`RefinementConfig` still defaults to BLAST)

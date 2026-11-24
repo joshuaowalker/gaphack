@@ -300,7 +300,7 @@ gaphack-refine cuts such a neighborhood at a fixed distance instead: clusters up
 Each iteration re-clusters many overlapping scopes, and gapHACk's answer for a set of sequences depends on which neighbors share its scope, so simply applying every result can cycle forever. `--accept hybrid:3` (the default) applies every result for three iterations, then keeps a result only if it raises the local barcode gap summed over all clusters, so refinement reaches a stable state. `--accept improve` skips the exploratory iterations and `--accept all` applies every result.
 
 After refinement, two final stages run:
-- **Split pass** (`--no-split-pass` to skip): re-clusters each cluster alone and keeps a split only if its parts are separated by a real P95 barcode gap. This recovers species that one scope-wide threshold kept together.
+- **Split pass** (`--no-split-pass` to skip): re-clusters each cluster alone and keeps a split only if its parts are separated by a real P95 barcode gap. This recovers species that one scope-wide threshold kept together. It looks at clusters of up to `--split-max-size` sequences (default 300): it uses the local gap, which slows steeply with size, so this limit does not follow `--max-scope-size`.
 - **Singleton placement** (`--no-placement` to skip): moves a singleton into its nearest cluster when it is within `--max-lump-mismatches` and clearly closer to that cluster than to any other.
 
 To run the previous algorithm: `--distance spoa --accept all --no-split-pass --no-placement --no-fallback-cut`. Its thresholds are still whole numbers of mismatches, applied at each scope's median length.
@@ -309,7 +309,7 @@ To run the previous algorithm: `--distance spoa --accept all --no-split-pass --n
 
 A short sequence covers few of the sites that separate species, so it can bridge species during clustering. `--set-aside-partials` leaves sequences shorter than 75% of the median length (or another fraction, `--set-aside-partials 0.6`) out of refinement, then places each in its clearly nearest cluster, using distances over the pair's own overlap. A partial without a clear nearest cluster stays a singleton, so a short type sequence is not attached to a name on weak evidence. Decisions are written to `partial_placements.tsv`. This is off by default because a length rule can also catch taxa whose full ITS is naturally short.
 
-Refinement scopes default to the global gap (`--gap-method global`), while `gaphack` defaults to the local gap. On test sets of 4,610 sequences and up, the global gap agreed better with supertree clades and curated names during refinement.
+Refinement scopes default to the global gap (`--gap-method global`), while `gaphack` defaults to the local gap. On test sets of 4,610 sequences and up, the global gap agreed better with supertree clades and curated names during refinement. The global gap of a scope is computed from counts of each distinct distance, so a scope of a thousand sequences clusters in about a second. `--gap-method local` still sorts lists of all distances and slows steeply as scopes grow.
 
 ##### Iteration Checkpointing and Auto-Resume
 
@@ -573,6 +573,7 @@ This approach is useful for:
 - `close_threshold` (required): Distance threshold for finding nearby clusters during refinement
 - `max_iterations` (CLI default: 20, library default: 10): Maximum refinement iterations before stopping
 - `max_scope_size` (default: 300): Maximum sequences for full gapHACk refinement within a single scope
+- `split_max_size` (CLI default: 300, library default: `max_scope_size`): Largest cluster the split pass examines
 - `checkpoint_frequency` (default: 0): Checkpoint every N iterations (0=disabled)
 - `knn_neighbors` (default: 20): K for K-NN cluster proximity graph
 - `search_method` (CLI default: "vsearch", library default: "blast"): Search method for proximity graph ("blast" or "vsearch")

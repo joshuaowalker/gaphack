@@ -407,7 +407,21 @@ class GapCalculator:
         # Sort once outside of _calculate_single_percentile_gap
         sorted_intra_distances = sorted(intra_distances) if intra_distances else []
         sorted_inter_distances = sorted(inter_distances) if inter_distances else []
-        
+
+        return self.gap_metrics_from_sorted(sorted_intra_distances, sorted_inter_distances)
+
+    def gap_metrics_from_sorted(self, sorted_intra_distances, sorted_inter_distances) -> Dict:
+        """
+        Gap metrics from all within-cluster and all between-cluster distances of a clustering.
+
+        Args:
+            sorted_intra_distances: Within-cluster distances in ascending order
+            sorted_inter_distances: Between-cluster distances in ascending order
+                (each needs only len() and indexing by position)
+
+        Returns:
+            Dict with gap metrics at different percentiles
+        """
         # If no intra or inter distances, return empty metrics
         if not sorted_intra_distances or not sorted_inter_distances:
             return {
@@ -805,11 +819,7 @@ class GapOptimizedClustering:
         # Initialize distance cache and gap calculator
         cache = DistanceCache(distance_matrix)
 
-        # Choose gap calculator based on gap_method
-        if self.gap_method == 'local':
-            gap_calculator = LocalGapCalculator(alpha=self.alpha, max_lump=self.max_lump)
-        else:
-            gap_calculator = GapCalculator(self.target_percentile)
+        gap_calculator = self._make_gap_calculator()
 
         gap_metrics = gap_calculator.calculate_gap_for_clustering(clusters, cache)
 
@@ -1010,6 +1020,12 @@ class GapOptimizedClustering:
             'final_gap_metrics': best_config['gap_metrics']
         }
     
+    def _make_gap_calculator(self):
+        """The gap calculator for this run, chosen by gap_method."""
+        if self.gap_method == 'local':
+            return LocalGapCalculator(alpha=self.alpha, max_lump=self.max_lump)
+        return GapCalculator(self.target_percentile)
+
     def _find_next_merge_candidate(self, clusters: List[Set[int]], 
                                   distance_matrix: np.ndarray,
                                   percentile: float = 95.0) -> Tuple[float, int, int]:
