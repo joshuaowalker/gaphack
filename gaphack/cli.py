@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-from .core import GapOptimizedClustering
+from .gap_histogram import HistogramGapClustering
 from .target_clustering import TargetModeClustering
 from .version import __version__
 from .utils import (
@@ -369,7 +369,10 @@ Examples:
         else:
             # Full mode clustering (original behavior)
             logging.info("Running full clustering...")
-            clustering = GapOptimizedClustering(
+            # GapOptimizedClustering, with the global gap read from counts of each distinct
+            # distance where the matrix allows it: the same result, far faster. The local gap
+            # runs through GapOptimizedClustering unchanged.
+            clustering = HistogramGapClustering(
                 min_split=args.min_split,
                 max_lump=args.max_lump,
                 target_percentile=args.target_percentile,

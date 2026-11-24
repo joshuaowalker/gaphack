@@ -564,7 +564,7 @@ This approach is useful for:
 
 - `min_split` (default: 0.005): Minimum distance to split clusters. Sequences closer than this are lumped together (assumed intraspecific).
 - `max_lump` (default: 0.02): Maximum distance to lump clusters. Sequences farther than this are kept split (assumed interspecific).
-- `gap_method` (default: 'local'): Gap calculation method - 'local' (recommended) or 'global' (for literature comparison).
+- `gap_method` (default: 'local'): Gap calculation method - 'local' (recommended) or 'global' (for literature comparison). The global gap is computed from counts of each distinct distance, which is far faster than the local gap on inputs of several hundred sequences and gives the same result as before.
 - `alpha` (default: 0.0): Parsimony parameter for local gap method. Controls cluster count preference (0.0=maximize total gap, 1.0=mean gap per cluster).
 - `target_percentile` (default: 95): Which percentile to use for gap optimization (only used with global gap method).
 

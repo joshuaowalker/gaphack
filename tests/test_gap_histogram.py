@@ -232,3 +232,24 @@ class TestRefineScope:
             assert got == want
             cut += got[1]["fallback_cut"]
         assert 0 < cut < 12         # both kinds of scope were covered
+
+
+class TestGaphackCommandLine:
+    def test_global_gap_output_is_unchanged(self, tmp_path, monkeypatch, counted):
+        """gaphack --gap-method global clusters from counts and writes what it wrote before."""
+        from gaphack import cli
+        fasta = TEST_DATA_DIR / "russula_diverse_50.fasta"
+
+        def run(name):
+            out = tmp_path / name
+            monkeypatch.setattr("sys.argv", ["gaphack", str(fasta), "--gap-method", "global", "--format", "tsv",
+                                             "--threads", "0", "-o", str(out)])
+            cli.main()
+            return out.read_text()
+
+        now = run("counts")
+        assert counted and counted[-1] is not None
+        with monkeypatch.context() as patch:
+            patch.setattr(cli, "HistogramGapClustering", GapOptimizedClustering)
+            before = run("lists")
+        assert now == before and len(now.splitlines()) > 50

@@ -69,7 +69,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   whole runs took 80 s instead of 367 s on that set, 143 s instead of 660 s on a 21,839-sequence
   set, and 10 minutes instead of 30 on a 5,266-sequence set with two species of about 300
   sequences, where the split pass now takes most of the time. Used with `--gap-method global`,
-  the default. The other gapHACk tools are unchanged.
+  the default.
+- **`gaphack --gap-method global` is far faster**, by the same computation. Output is
+  identical. A 449-sequence input took about 3 s instead of 265 s, and a 500-sequence one 8 s
+  instead of 35 s, most of it now the alignment. It runs in one process and ignores
+  `--threads`. The local gap, the default, is unchanged.
 - **`gaphack-refine --split-max-size N`** (default 300): the largest cluster the split pass
   examines. This limit used to follow `--max-scope-size`. The split pass uses the local gap,
   which slows steeply with cluster size, so a larger scope limit no longer makes it slower.

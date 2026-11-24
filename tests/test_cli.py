@@ -75,7 +75,7 @@ class TestMainCLI:
             test_args = ['gaphack', str(input_fasta), '-o', str(tmpdir / 'output')]
 
             with patch('sys.argv', test_args), \
-                 patch('gaphack.cli.GapOptimizedClustering') as mock_clustering, \
+                 patch('gaphack.cli.HistogramGapClustering') as mock_clustering, \
                  patch('gaphack.cli.load_sequences_from_fasta') as mock_load, \
                  patch('gaphack.cli.calculate_distance_matrix') as mock_calc_dist, \
                  patch('gaphack.cli.save_clusters_to_file') as mock_save:
@@ -181,7 +181,7 @@ class TestMainCLI:
             test_args = ['gaphack', str(input_fasta), '--export-metrics', str(metrics_file)]
 
             with patch('sys.argv', test_args), \
-                 patch('gaphack.cli.GapOptimizedClustering') as mock_clustering, \
+                 patch('gaphack.cli.HistogramGapClustering') as mock_clustering, \
                  patch('gaphack.cli.load_sequences_from_fasta') as mock_load, \
                  patch('gaphack.cli.calculate_distance_matrix') as mock_calc_dist, \
                  patch('gaphack.cli.save_clusters_to_file') as mock_save:
