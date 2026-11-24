@@ -8,6 +8,7 @@ between intra-species and inter-species genetic distances.
 from .version import __version__
 
 from .core import GapOptimizedClustering
+from .gap_histogram import HistogramGapClustering
 from .target_clustering import TargetModeClustering
 from .distance_providers import (
     DistanceProvider,
@@ -35,6 +36,7 @@ from .analyze import (
 
 __all__ = [
     "GapOptimizedClustering",
+    "HistogramGapClustering",
     "TargetModeClustering",
     "DistanceProvider",
     "MSACachedDistanceProvider",

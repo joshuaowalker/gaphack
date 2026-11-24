@@ -12,7 +12,7 @@ This file contains development notes and future considerations for the gapHACk p
 
 ### Key Files by Functionality
 - **Core clustering**: `core.py` (main algorithm + DistanceCache)
-- **Global gap from distance counts**: `gap_histogram.py` (`HistogramGapClustering`, used by refinement scopes)
+- **Global gap from distance counts**: `gap_histogram.py` (`HistogramGapClustering`, used by refinement scopes and by `gaphack --gap-method global`)
 - **Target mode**: `target_clustering.py`
 - **Refinement orchestration**: `cluster_refinement.py` (iterative neighborhood-based refinement)
 - **Refinement types**: `refinement_types.py` (ClusterIDGenerator, ProcessingStageInfo, cluster ID utilities)
@@ -235,7 +235,9 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
   `_find_best_gap_merge`), so a change to that loop or to the percentile arithmetic in `core.py`
   must keep the two in step; `tests/test_gap_histogram.py` compares them. Runs it cannot describe
   (local gap, asymmetric or non-float64 matrix, infinite distances, more than 4,096 distinct
-  values) go through the parent class unchanged. `gaphack` itself still uses the sorted lists
+  values) go through the parent class unchanged. `gaphack` uses it too, so its
+  `--gap-method global` runs in one process whatever `--threads` says; the local gap still
+  builds sorted lists
 - `refine_final.py`: gap-checked split pass, then singleton placement
 - `refine_partials.py`: opt-in set-aside and placement of partial sequences
 - `--search-method vsearch` builds the proximity graph (`RefinementConfig` still defaults to BLAST)
