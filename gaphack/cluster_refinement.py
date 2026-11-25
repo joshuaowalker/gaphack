@@ -644,7 +644,8 @@ class RefinementConfig:
             max_iterations: Maximum refinement iterations (default: 10)
             k_neighbors: K-NN graph parameter (default: 20)
             search_method: "blast" or "vsearch" for proximity graph
-            random_seed: Seed for randomizing seed order (default: None for random seed)
+            random_seed: Ignored. Seeds are taken in a fixed order (fewest reclusterings first,
+                then larger clusters, then sequence content), so there is nothing to randomize
             distance_method: Distances inside scopes: "spoa" (an MSA per scope) or "affine"
                 (context-free pairwise, see refine_distances). gaphack-refine defaults to affine.
             accept: Which scope results to keep: "all", "improve" or "hybrid:N" (see

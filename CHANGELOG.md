@@ -19,7 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pairwise alignments, computed on demand and kept in a sparse cache (`--distance-cache`),
   for scopes, medoids and the proximity graph. Results no longer depend on input order, on
   what the sequences are called, or on the names of the input cluster files.
-  Needs vsearch. `--distance spoa` keeps the per-scope SPOA alignments.
+  Needs vsearch. `--distance spoa` keeps the per-scope SPOA alignments. A saved cache is
+  reused only under the versions of adjusted-identity and Biopython that wrote it, since
+  another version of either may score a pair differently; otherwise the run says so and
+  computes the distances again.
 - **gaphack-refine sets its distance thresholds in whole mismatches**:
   `--min-split-mismatches` (default 4), `--max-lump-mismatches` (12), `--close-mismatches`
   (defaults to max-lump) and `--placement-margin-mismatches` (4). `--min-split` and `--max-lump`
@@ -95,6 +98,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   examines. This limit used to follow `--max-scope-size`. The split pass uses the local gap,
   which slows steeply with cluster size, so a larger scope limit no longer makes it slower.
 - `gaphack-refine --max-iterations` now defaults to 20 (was 10).
+- **`gaphack-refine --random-seed` is deprecated.** It never had an effect: seeds are taken
+  in a fixed order, so the same input always gives the same result. The option is still
+  accepted, with a warning.
 - The previous algorithm is `--distance spoa --accept all --no-split-pass --no-placement
   --no-fallback-cut --max-scope-size 300`, except that its thresholds are whole numbers of
   mismatches at each scope's median length.
@@ -106,6 +112,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   results.
 
 ### Fixed
+- **gaphack-refine left its search databases behind**: every refinement iteration wrote a
+  BLAST or vsearch database of cluster medoids to `gaphack_knn_cache` in the system's
+  temporary directory and never removed it, and runs at the same time shared that directory.
+  Each database now lives in its own temporary directory, removed as soon as the proximity
+  graph is built.
 - **gaphack-refine reported convergence on the last allowed iteration as hitting the
   iteration limit**: a run that converged exactly on iteration `--max-iterations` logged a
   "without convergence" warning and returned `convergence_reason: iteration_limit`. It now

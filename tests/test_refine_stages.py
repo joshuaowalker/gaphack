@@ -164,6 +164,70 @@ class TestPairwiseDistanceStore:
         finally:
             again.close()
 
+    def test_cache_from_other_scorer_versions_is_not_reused(self, tmp_path, monkeypatch, caplog):
+        from gaphack import refine_distances
+        seqs = [BASE, mutated(30), mutated(60)]
+        headers = ["a", "b", "c"]
+
+        def store_with_all_pairs():
+            store = PairwiseDistanceStore(headers, seqs, workers=1)
+            store.submatrix([0, 1, 2])
+            return store
+
+        store = store_with_all_pairs()
+        try:
+            path = store.save(tmp_path)
+        finally:
+            store.close()
+        with np.load(path) as saved:
+            fields = {name: saved[name] for name in saved.files}
+        assert str(fields["scorer"]) == refine_distances.scorer_versions()
+        assert "adjusted-identity " in str(fields["scorer"]) and "biopython " in str(fields["scorer"])
+
+        again = PairwiseDistanceStore(headers, seqs, workers=1)
+        try:
+            assert again.load(tmp_path)                 # same versions: reused
+            again.submatrix([0, 1, 2])
+            assert again.computed == 0
+        finally:
+            again.close()
+
+        # Written by another version of a scoring library, and by a build that recorded none
+        other = dict(fields, scorer="adjusted-identity 0.0.1, biopython 1.0")
+        unrecorded = {name: value for name, value in fields.items() if name != "scorer"}
+        for contents, named in ((other, "adjusted-identity 0.0.1"), (unrecorded, "unrecorded versions")):
+            np.savez(path, **contents)
+            caplog.clear()
+            fresh = PairwiseDistanceStore(headers, seqs, workers=1)
+            try:
+                with caplog.at_level("WARNING", logger="gaphack.refine_distances"):
+                    assert not fresh.load(tmp_path)
+                assert named in caplog.text and str(path) in caplog.text
+                fresh.submatrix([0, 1, 2])
+                assert fresh.computed == 3              # nothing was taken from the file
+                fresh.save(tmp_path)                    # and the file is replaced
+            finally:
+                fresh.close()
+            with np.load(path) as saved:
+                assert str(saved["scorer"]) == refine_distances.scorer_versions()
+
+    def test_alignment_workers_keep_no_pair_cache(self, monkeypatch):
+        from gaphack import refine_distances
+        from gaphack.utils import pair_score_cache
+        monkeypatch.setattr(pair_score_cache, "max_entries", 1000)
+        for name in ("_worker_sequences", "_worker_length", "_worker_hp", "_worker_aligner",
+                     "_worker_edlib_params"):
+            monkeypatch.setattr(refine_distances, name, getattr(refine_distances, name))
+        rows = sorted([BASE, mutated(30), mutated(60)])
+        refine_distances._init_worker(rows, len(BASE), 6)
+        distances = refine_distances._affine_chunk([(0, 1), (0, 2), (1, 2)])
+        assert len(pair_score_cache) == 0
+        store = PairwiseDistanceStore(["a", "b", "c"], rows, workers=1)
+        try:
+            assert distances == store.submatrix([0, 1, 2])[np.triu_indices(3, 1)].tolist()
+        finally:
+            store.close()
+
     def test_rank_follows_content_not_names_or_input_order(self):
         seqs = {"zeta": mutated(20), "alpha": mutated(90), "mid": BASE}
         for headers in (["zeta", "alpha", "mid"], ["mid", "zeta", "alpha"]):

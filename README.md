@@ -363,11 +363,6 @@ gaphack-refine --input-dir clusters/ \
                --max-iterations 20 \
                --max-scope-size 500
 
-# Deterministic seed ordering for reproducibility
-gaphack-refine --input-dir clusters/ \
-               --output-dir refined/ \
-               --random-seed 42
-
 # Use BLAST instead of vsearch for proximity graph
 gaphack-refine --input-dir clusters/ \
                --output-dir refined/ \
@@ -591,7 +586,7 @@ This approach is useful for:
 - `checkpoint_frequency` (default: 0): Checkpoint every N iterations (0=disabled)
 - `knn_neighbors` (default: 20): K for K-NN cluster proximity graph
 - `search_method` (CLI default: "vsearch", library default: "blast"): Search method for proximity graph ("blast" or "vsearch")
-- `random_seed` (default: None): Random seed for reproducibility (None = deterministic based on reclustering counts)
+- `random_seed`: ignored. Seeds are taken in a fixed order, so the same input always gives the same result (`--random-seed` is deprecated and has no effect)
 - `fallback_cut` (CLI default: on at 8 mismatches, library default: off): Cut a scope with no barcode gap at a fixed distance
 - `fallback_merge` (CLI default: on, library default: off): After that cut, merge clusters that no barcode gap separates, and report each cluster's pieces
 

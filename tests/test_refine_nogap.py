@@ -332,6 +332,32 @@ class TestCommandLine:
             "c\tcluster_00002\t1", "partial\tcluster_00003\t"]
         assert not write_cluster_tables(tmp_path, clusters, SimpleNamespace(), names)
 
+    def test_random_seed_is_accepted_but_has_no_effect(self, tmp_path, monkeypatch, caplog, capsys):
+        from gaphack import refine_cli
+        seen = []
+
+        def stop(*args, config, **kwargs):
+            seen.append(config)
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(refine_cli, "refine_clusters", stop)
+        source = tmp_path / "in"
+        source.mkdir()
+        (source / "a.fasta").write_text(">s1\nACGTACGTAC\n>s2\nACGTACGTAA\n")
+        (source / "b.fasta").write_text(">s3\nACGTACGTCC\n>s4\nACGTACGTCA\n")
+        monkeypatch.setattr("sys.argv", ["gaphack-refine", "--input-dir", str(source),
+                                         "--output-dir", str(tmp_path / "out"), "--random-seed", "42"])
+        with caplog.at_level("WARNING"):
+            with pytest.raises((KeyboardInterrupt, SystemExit)):
+                refine_cli.main()
+        assert len(seen) == 1
+        assert "--random-seed is deprecated and has no effect" in caplog.text
+
+        monkeypatch.setattr("sys.argv", ["gaphack-refine", "--help"])
+        with pytest.raises(SystemExit):
+            refine_cli.main()
+        assert "--random-seed" not in capsys.readouterr().out
+
     def test_merge_can_be_turned_off(self, tmp_path, monkeypatch):
         from gaphack import cluster_refinement, refine_cli
         seen = {}

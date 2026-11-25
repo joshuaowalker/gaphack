@@ -210,7 +210,7 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
 - `max_iterations` (10): Maximum refinement iterations
 - `k_neighbors` (20): K-NN graph parameter
 - `search_method` ("blast"): BLAST or vsearch for proximity graph
-- `random_seed`: Seed for randomizing seed order (None = deterministic)
+- `random_seed`: ignored; the seed order is fixed (`--random-seed` is deprecated and has no effect)
 
 **CLI defaults since 0.8.0** (the `RefinementConfig` library defaults stay on the old algorithm):
 - `refine_distances.py`: context-free affine pairwise distances in a sparse store, with near
@@ -219,6 +219,11 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
   order, header names and cluster ids: every ordering choice (scope rows, numbering of new
   clusters, seed and neighbour ties, final stages) goes through `content_ranks` /
   `cluster_ranks` in `cluster_refinement.py` or `PairwiseDistanceStore.rank`
+- The saved distance cache (`--distance-cache`) is trusted only for the same sequences,
+  settings, `DISTANCE_VERSION` and `scorer_versions()` (adjusted-identity and Biopython). Bump
+  `DISTANCE_VERSION` with any change to alignment or scoring in `refine_distances.py`: a cache
+  written by development code under the same number loads silently, and that has already
+  contaminated baselines once (about 0.4% of distances off by 1-3 mismatches)
 - `refine_acceptance.py`: `hybrid:3` accepts everything for 3 iterations, then only strict
   improvements of the whole-set local gap, which is what makes refinement terminate
 - `cluster_refinement.py::apply_full_gaphack_to_scope_with_metadata`: **fallback cut**. When a
