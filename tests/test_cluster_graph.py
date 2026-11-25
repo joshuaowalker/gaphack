@@ -149,6 +149,32 @@ class TestClusterGraph:
 
                 assert graph.cache_dir == custom_cache
 
+    def test_search_database_is_not_left_behind(self, tmp_path, monkeypatch):
+        """Without a directory of the caller's, the database lives only while the graph is built."""
+        monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+        used = []
+
+        def finder(sequences, headers, output_dir):
+            used.append(Path(output_dir))
+            assert Path(output_dir).is_dir() and tmp_path in Path(output_dir).parents
+            (Path(output_dir) / "database.fasta").write_text(">x\nACGT\n")
+            return MagicMock()
+
+        with patch('gaphack.cluster_graph.BlastNeighborhoodFinder', side_effect=finder):
+            for _ in range(2):          # one graph per refinement iteration
+                graph = ClusterGraph(clusters=self.test_clusters, sequences=self.test_sequences,
+                                     headers=self.test_headers)
+        assert len(used) == 2 and used[0] != used[1]
+        assert graph.cache_dir is None
+        assert list(tmp_path.iterdir()) == []
+
+        kept = tmp_path / "kept"
+        kept.mkdir()
+        with patch('gaphack.cluster_graph.BlastNeighborhoodFinder', side_effect=finder):
+            ClusterGraph(clusters=self.test_clusters, sequences=self.test_sequences,
+                         headers=self.test_headers, cache_dir=kept)
+        assert (kept / "database.fasta").exists()
+
     def test_empty_clusters(self):
         """Test behavior with empty clusters."""
         with patch('gaphack.cluster_graph.BlastNeighborhoodFinder'):

@@ -49,6 +49,23 @@ NEAR_VERSION = 2
 _FIB = np.uint64(0x9E3779B97F4A7C15)
 
 
+def scorer_versions() -> str:
+    """The installed versions of the libraries that decide a pair's distance.
+
+    Biopython chooses the alignment and adjusted-identity counts its mismatches, so another
+    version of either may give other distances. A saved cache records this string and is not
+    reused under a different one.
+    """
+    from importlib import metadata
+    found = []
+    for package in ("adjusted-identity", "biopython"):
+        try:
+            found.append(f"{package} {metadata.version(package)}")
+        except metadata.PackageNotFoundError:
+            found.append(f"{package} unknown")
+    return ", ".join(found)
+
+
 def mismatch_threshold(mismatches: int, length: int) -> float:
     """A distance cutoff that admits pairs up to ``mismatches`` apart and no more.
 
@@ -83,6 +100,12 @@ def _init_worker(sequences: List[str], length: int, hp_normalize_min_length: int
     global _worker_sequences, _worker_length, _worker_hp, _worker_aligner, _worker_edlib_params
     from Bio import Align
     import adjusted_identity as ai
+    from .utils import pair_score_cache
+
+    # A worker aligns each pair once, so the pair-score cache would never hit here, and it
+    # would hold up to its full size in aligned strings in every worker
+    pair_score_cache.max_entries = 0
+    pair_score_cache.clear()
 
     _worker_sequences, _worker_length, _worker_hp = sequences, length, hp_normalize_min_length
     aligner = Align.PairwiseAligner()
@@ -423,19 +446,25 @@ class PairwiseDistanceStore:
         np.savez(temporary, fingerprint=self.fingerprint(), keys=keys, values=values,
                  near_flat=flat, near_lengths=lengths, has_near=self.near is not None,
                  near_radius=self.near_radius if self.near_radius is not None else -1.0,
-                 near_version=NEAR_VERSION)
+                 near_version=NEAR_VERSION, scorer=scorer_versions())
         temporary.replace(path)
         return path
 
     def load(self, directory: Union[str, Path], radius: Optional[float] = None) -> bool:
-        """Load a saved cache if it was made for exactly these sequences and settings. Its near
-        lists are used if they cover ``radius`` (trimmed to it) and come from the current near
-        search; otherwise only the distances."""
+        """Load a saved cache if it was made for exactly these sequences and settings, by the
+        installed versions of the scoring libraries. Its near lists are used if they cover
+        ``radius`` (trimmed to it) and come from the current near search; otherwise only the
+        distances."""
         path = self.cache_path(directory)
         if not path.exists():
             return False
         with np.load(path) as saved:
             if str(saved["fingerprint"]) != self.fingerprint():
+                return False
+            scorer = str(saved["scorer"]) if "scorer" in saved.files else "unrecorded versions"
+            if scorer != scorer_versions():
+                logger.warning(f"Not using the saved distances in {path}: they were computed with "
+                               f"{scorer}, and this is {scorer_versions()}. Computing them again.")
                 return False
             table = _PairTable()
             table.put(saved["keys"], saved["values"])

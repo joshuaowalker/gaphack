@@ -239,7 +239,9 @@ class ClusterGraph:
             k_neighbors: Minimum number of nearest neighbors per cluster (default: 20)
             blast_evalue: BLAST e-value threshold for similarity detection
             blast_identity: Minimum BLAST/vsearch identity percentage (0-100)
-            cache_dir: Directory for database caching
+            cache_dir: Directory for the search database. Its files are kept there. Without
+                            one, the database is written to a temporary directory that is
+                            removed as soon as the graph is built.
             search_method: Search method for K-NN: 'blast' or 'vsearch' (default: 'blast')
             show_progress: Whether to show progress bars (default: False)
             close_threshold: Distance threshold for including all neighbors (optional).
@@ -264,7 +266,7 @@ class ClusterGraph:
         self.k_neighbors = k_neighbors
         self.blast_evalue = blast_evalue
         self.blast_identity = blast_identity
-        self.cache_dir = cache_dir or Path(tempfile.gettempdir()) / "gaphack_knn_cache"
+        self.cache_dir = cache_dir
         self.search_method = search_method
         self.show_progress = show_progress
         self.close_threshold = close_threshold
@@ -280,8 +282,16 @@ class ClusterGraph:
         self.knn_graph: Dict[str, List[Tuple[str, float]]] = {}
         self.neighborhood_finder: Optional[NeighborhoodFinder] = None
 
-        # Build the K-NN graph
-        self._build_knn_graph()
+        # Build the K-NN graph. The search database is needed only for this, and a graph is
+        # built for every refinement iteration, so without a directory of the caller's the
+        # database is not left behind.
+        if cache_dir is None:
+            with tempfile.TemporaryDirectory(prefix="gaphack_knn_") as scratch:
+                self.cache_dir = Path(scratch)
+                self._build_knn_graph()
+            self.cache_dir = None
+        else:
+            self._build_knn_graph()
 
         if close_threshold is not None:
             logger.info(f"Initialized {search_method.upper()} proximity graph with {len(clusters)} clusters, "

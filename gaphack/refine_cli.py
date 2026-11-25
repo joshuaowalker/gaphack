@@ -647,7 +647,7 @@ def main():
     parser.add_argument('--max-iterations', type=int, default=20,
                        help='Maximum refinement iterations before stopping (default: 20)')
     parser.add_argument('--random-seed', type=int, default=None,
-                       help='Random seed for seed ordering (default: None for random)')
+                       help=argparse.SUPPRESS)  # deprecated: never had an effect
     parser.add_argument('--checkpoint-frequency', type=int, default=1,
                        help='Checkpoint every N iterations (0=disabled, default: 1)')
 
@@ -787,6 +787,9 @@ def main():
         logger.warning("--close-threshold is deprecated: use --close-mismatches. The value is "
                        "rounded to mismatches at the median length, and is at least "
                        "--max-lump-mismatches.")
+    if args.random_seed is not None:
+        logger.warning("--random-seed is deprecated and has no effect: seeds are taken in a "
+                       "fixed order, so the same input always gives the same result.")
 
     # Track timing
     timing = {}
