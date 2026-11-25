@@ -16,6 +16,65 @@ from gaphack.cluster_graph import ClusterGraph
 from gaphack.blast_neighborhood import SequenceCandidate
 
 
+BASE = ("ATGCGTACGTTAGCCTAGGATCCGATTACGGCATCGATCGGATTCCAGTACGATCGATGCTAGCTAGGCTAACGTAGCTTAGGCAT"
+        "CGGATCGATTAGCTACGATCGGCTAGCTTAGGATCGCATGCATCGATTCGGATAGCTAGCATCGGATCGATATCGGCTAGCTAGC")
+
+
+def _mutated(*positions):
+    s = list(BASE)
+    for position in positions:
+        s[position] = "A" if s[position] != "A" else "C"
+    return "".join(s)
+
+
+class TestStoreMedoid:
+    """The medoid taken from context-free distances (gaphack-refine's default path)."""
+
+    def _medoid(self, sequences, members=None):
+        from gaphack.refine_distances import PairwiseDistanceStore
+        headers = [f"s{i}" for i in range(len(sequences))]
+        store = PairwiseDistanceStore(headers, sequences, workers=1)
+        try:
+            graph = ClusterGraph.__new__(ClusterGraph)
+            graph.distance_store = store
+            graph.header_to_index = {h: i for i, h in enumerate(headers)}
+            return graph._store_medoid(members or headers)
+        finally:
+            store.close()
+
+    def test_a_partial_is_not_the_medoid_while_full_length_members_exist(self):
+        # The partial covers none of the positions where the others differ, so it is 0
+        # mismatches from every member and has the smallest total
+        full = [BASE] + [_mutated(p) for p in (10, 20, 30, 40, 50)]
+        partial = BASE[60:160]
+        assert len(partial) < 0.75 * len(BASE)
+        for sequences in (full + [partial], [partial] + full):
+            assert sequences[self._medoid(sequences)] == BASE
+        assert self._medoid(full) == 0
+
+    def test_a_cluster_of_partials_still_has_a_medoid(self):
+        sequences = [BASE, _mutated(10), _mutated(20), BASE[60:160], BASE[60:150] + "A", BASE[61:160]]
+        members = ["s3", "s4", "s5"]
+        assert self._medoid(sequences, members) in (3, 4, 5)
+
+    def test_an_unscored_pair_counts_against_a_member(self):
+        from types import SimpleNamespace
+        nan = float("nan")
+        # Member 0 cannot be scored against member 3, so its total over the rest is the lowest
+        matrix = np.array([[0.0, 0.002, 0.002, nan],
+                           [0.002, 0.0, 0.004, 0.004],
+                           [0.002, 0.004, 0.0, 0.006],
+                           [nan, 0.004, 0.006, 0.0]])
+        headers = ["a", "b", "c", "d"]
+        store = SimpleNamespace(index={h: i for i, h in enumerate(headers)}, row_of=np.arange(4),
+                                rows=["A" * 500] * 4, length=500,
+                                submatrix=lambda positions: matrix[np.ix_(positions, positions)])
+        graph = ClusterGraph.__new__(ClusterGraph)
+        graph.distance_store = store
+        graph.header_to_index = {h: i for i, h in enumerate(headers)}
+        assert graph._store_medoid(headers) == 1
+
+
 class TestSharedMedoidCache:
     """Medoids of unchanged clusters are reused by later graphs given the same cache."""
 

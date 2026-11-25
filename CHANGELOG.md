@@ -22,7 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Needs vsearch. `--distance spoa` keeps the per-scope SPOA alignments. A saved cache is
   reused only under the versions of adjusted-identity and Biopython that wrote it, since
   another version of either may score a pair differently; otherwise the run says so and
-  computes the distances again.
+  computes the distances again. A cluster is represented in the proximity graph by a
+  full-length member whenever it has one, since a partial sequence is compared over fewer
+  positions and would otherwise look central.
 - **gaphack-refine sets its distance thresholds in whole mismatches**:
   `--min-split-mismatches` (default 4), `--max-lump-mismatches` (12), `--close-mismatches`
   (defaults to max-lump) and `--placement-margin-mismatches` (4). `--min-split` and `--max-lump`

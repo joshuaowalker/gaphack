@@ -445,13 +445,27 @@ class ClusterGraph:
 
 
     def _store_medoid(self, cluster_headers: List[str]) -> int:
-        """Medoid from context-free distances. Totals are compared as whole mismatch counts and
-        ties go to the first sequence in sorted order, so it depends only on membership."""
+        """Medoid from context-free distances: the member with the fewest mismatches to the
+        other members in total.
+
+        A partial sequence is compared over fewer positions, so its total is low for that
+        reason alone, and as a medoid it would stand for a cluster by a part of the locus.
+        While a cluster has full-length members (as ``--set-aside-partials`` defines them),
+        only those can be its medoid. A member that cannot be scored against some other member
+        ranks behind one scored against all of them, instead of gaining from the pairs it
+        lacks. Totals are whole mismatch counts and ties go to the first sequence in sorted
+        order, so the medoid depends only on membership.
+        """
+        from .refine_partials import DEFAULT_PARTIAL_FRACTION
         store = self.distance_store
         positions = [store.index[h] for h in cluster_headers]
-        totals = np.rint(np.nansum(store.submatrix(positions), axis=1) * store.length).astype(np.int64)
         rows = store.row_of[positions]
-        best = min(range(len(positions)), key=lambda k: (int(totals[k]), int(rows[k])))
+        matrix = store.submatrix(positions)
+        totals = np.rint(np.nansum(matrix, axis=1) * store.length).astype(np.int64)
+        unscored = np.isnan(matrix).sum(axis=1)
+        full_length = np.array([len(store.rows[r]) for r in rows]) >= DEFAULT_PARTIAL_FRACTION * store.length
+        candidates = np.flatnonzero(full_length) if full_length.any() else np.arange(len(positions))
+        best = min(candidates.tolist(), key=lambda k: (int(unscored[k]), int(totals[k]), int(rows[k])))
         return self.header_to_index[cluster_headers[best]]
 
     def _knn_from_store(self, search_results, unique_sequences: List[str],
