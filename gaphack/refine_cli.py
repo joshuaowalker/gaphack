@@ -305,6 +305,10 @@ def generate_refinement_summary(
         converged_scopes = refinement_info.summary_stats.get('converged_scopes_count', 0)
 
         lines.append(f"Iterations: {iterations} (max: {max_iterations})")
+        confirming = refinement_info.summary_stats.get('confirming_iterations', 0)
+        if confirming:
+            lines.append(f"  of which examined seeds that an unchanged iteration had skipped: {confirming} "
+                         f"({refinement_info.summary_stats.get('seeds_confirmed', 0)} seeds)")
 
         # Format convergence reason
         reason_display = {
@@ -644,8 +648,9 @@ def main():
                             'Must be at least --max-lump-mismatches (default: --max-lump-mismatches)')
     parser.add_argument('--close-threshold', type=float, default=None,
                        help=argparse.SUPPRESS)  # deprecated: rounded to mismatches
-    parser.add_argument('--max-iterations', type=int, default=20,
-                       help='Maximum refinement iterations before stopping (default: 20)')
+    parser.add_argument('--max-iterations', type=int, default=100,
+                       help='Maximum refinement iterations before stopping (default: 100). '
+                            'A run stopped by the limit has not settled, and says so')
     parser.add_argument('--random-seed', type=int, default=None,
                        help=argparse.SUPPRESS)  # deprecated: never had an effect
     parser.add_argument('--checkpoint-frequency', type=int, default=1,

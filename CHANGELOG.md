@@ -99,7 +99,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`gaphack-refine --split-max-size N`** (default 300): the largest cluster the split pass
   examines. This limit used to follow `--max-scope-size`. The split pass uses the local gap,
   which slows steeply with cluster size, so a larger scope limit no longer makes it slower.
-- `gaphack-refine --max-iterations` now defaults to 20 (was 10).
+- `gaphack-refine --max-iterations` now defaults to 100 (was 10). Runs that examine every
+  neighborhood before stopping (see Fixed) need more iterations: 5 to 45 on six ITS test sets
+  of 334 to 21,839 sequences. A run stopped by the limit has not settled, and reports it.
 - **`gaphack-refine --random-seed` is deprecated.** It never had an effect: seeds are taken
   in a fixed order, so the same input always gives the same result. The option is still
   accepted, with a warning.
@@ -114,6 +116,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   results.
 
 ### Fixed
+- **gaphack-refine could report convergence without having examined every neighborhood**:
+  within an iteration, a cluster whose neighborhood another scope already covers is left for
+  the next iteration. When an iteration changed nothing, the run stopped as converged, although
+  the clusters left waiting had not been examined on the final result. An unchanged iteration is
+  now followed by one that examines them, and the run is converged only if that changes nothing
+  either; otherwise refinement continues. Runs take more iterations, counted toward
+  `--max-iterations`: on six ITS test sets of 334 to 21,839 sequences, 5, 13, 6, 13, 26 and 45
+  instead of 4, 8, 5, 6, 13 and 17. Three of the sets end with the same clusters. On the other
+  three the clusters cut 3, 7 and 8 more supertree clades (each within its bootstrap interval),
+  with equal or slightly better agreement with curated names. With `--accept all` (the previous
+  algorithm) the first unchanged iteration still ends the run: nothing there stops a change
+  found afterwards from starting a new cycle.
 - **gaphack-refine left its search databases behind**: every refinement iteration wrote a
   BLAST or vsearch database of cluster medoids to `gaphack_knn_cache` in the system's
   temporary directory and never removed it, and runs at the same time shared that directory.
