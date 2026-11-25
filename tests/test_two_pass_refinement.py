@@ -288,5 +288,101 @@ class TestEdgeCases:
 # which is more complex. These would be better as integration tests or require fixtures with
 # test sequence data. We'll add those in the integration test file.
 
+
+class TestConfirmingIteration:
+    """A run is converged only when every seed's own scope has been examined on the final clusters."""
+
+    def test_overlapping_results_are_sorted_out_when_applied(self):
+        current = {"A": ["a1"], "B": ["b1"], "C": ["c1"], "D": ["d1", "d2"]}
+
+        def operations():
+            return [
+                # Unchanged, so it holds nothing back although it shares B with the next scope
+                {"seed_id": "A", "input_cluster_ids": {"A"}, "scope_cluster_ids": {"A", "B"},
+                 "output_clusters": {"A": ["a1"]}, "ami": 1.0,
+                 "scope_signature": (frozenset(["a1", "b1"]), frozenset([frozenset(["a1"]), frozenset(["b1"])]))},
+                {"seed_id": "B", "input_cluster_ids": {"B", "C"}, "scope_cluster_ids": {"B", "C"},
+                 "output_clusters": {"BC": ["b1", "c1"]}, "ami": 0.0,
+                 "scope_signature": (frozenset(["b1", "c1"]), frozenset([frozenset(["b1", "c1"])]))},
+                # Computed with C as its neighbour, and C has just been merged away
+                {"seed_id": "D", "input_cluster_ids": {"D"}, "scope_cluster_ids": {"C", "D"},
+                 "context_headers": {"c1"}, "output_clusters": {"D1": ["d1"], "D2": ["d2"], "C": ["c1"]}, "ami": 0.5,
+                 "scope_signature": (frozenset(["c1", "d1", "d2"]),
+                                     frozenset([frozenset(["c1"]), frozenset(["d1"]), frozenset(["d2"])]))},
+            ]
+
+        confirmed, changed, _ = execute_refinement_operations(current, operations(), independent=True)
+        assert changed
+        assert confirmed == {"A": ["a1"], "BC": ["b1", "c1"], "D": ["d1", "d2"]}
+        ordinary, _, _ = execute_refinement_operations(current, operations())
+        assert ordinary == {"A": ["a1"], "BC": ["b1", "c1"], "D1": ["d1"], "D2": ["d2"]}
+
+    class _AcceptEverything:
+        """Stands in for an acceptance rule: with one, an unchanged iteration is confirmed."""
+
+        def begin_iteration(self, iteration, clusters):
+            pass
+
+        def note_unchanged(self):
+            pass
+
+        def decide(self, clusters, inputs, outputs):
+            return True
+
+    def _run(self, monkeypatch, max_iterations, acceptance="rule"):
+        """Three clusters. A's scope takes in B and changes nothing, so B is never a seed in an
+        ordinary iteration; B's own scope reaches C, and there B and C belong together."""
+        from gaphack import cluster_refinement as cr
+        from gaphack.cluster_refinement import RefinementConfig, iterative_refinement
+        clusters = {"A": ["a1", "a2", "a3"], "B": ["b1", "b2"], "C": ["c1"]}
+        headers = [h for members in clusters.values() for h in members]
+        sequences = ["A" * 10 + "CGT"[i % 3] * (i + 1) for i in range(len(headers))]
+        seeds, state = [], {}
+
+        def scope_of(seed_clusters, all_clusters, *args, **kwargs):
+            (seed,) = seed_clusters
+            seeds.append(seed)
+            reach = {"A": ["A", "B"], "B": ["B", "C"]}.get(seed, [seed])
+            ids = [cid for cid in reach if cid in all_clusters]
+            scope_headers = [h for cid in ids for h in all_clusters[cid]]
+            state["groups"] = {cid: list(all_clusters[cid]) for cid in ids}
+            return ids, ids, [sequences[headers.index(h)] for h in scope_headers], scope_headers
+
+        def cluster_scope(scope_sequences, scope_headers, *args, **kwargs):
+            if set(scope_headers) == {"b1", "b2", "c1"}:
+                return {"BC": ["b1", "b2", "c1"]}, {}
+            return dict(state["groups"]), {}
+
+        monkeypatch.setattr(cr, "ClusterGraph", lambda *args, **kwargs: object())
+        monkeypatch.setattr(cr, "build_refinement_scope", scope_of)
+        monkeypatch.setattr(cr, "apply_full_gaphack_to_scope_with_metadata", cluster_scope)
+        result, info = iterative_refinement(clusters, sequences, headers, min_split=0.005, max_lump=0.02,
+                                            target_percentile=95, close_threshold=0.02,
+                                            max_iterations=max_iterations, config=RefinementConfig(),
+                                            acceptance=self._AcceptEverything() if acceptance else None)
+        return result, info.summary_stats, seeds
+
+    def test_a_seed_skipped_in_an_unchanged_iteration_is_examined_before_convergence(self, monkeypatch):
+        result, stats, seeds = self._run(monkeypatch, max_iterations=10)
+        # Iteration 1 examines A and C and changes nothing; B waited behind A's scope
+        assert seeds[:2] == ["A", "C"] and seeds[2] == "B"
+        assert sorted(sorted(members) for members in result.values()) == [["a1", "a2", "a3"], ["b1", "b2", "c1"]]
+        assert stats["convergence_reason"] == "ami_convergence"
+        assert stats["confirming_iterations"] == 1 and stats["seeds_confirmed"] == 1
+        assert stats["iterations"] == 3
+
+    def test_an_unexamined_seed_at_the_iteration_limit_is_not_convergence(self, monkeypatch):
+        result, stats, _ = self._run(monkeypatch, max_iterations=1)
+        assert len(result) == 3
+        assert stats["convergence_reason"] == "iteration_limit"
+
+    def test_without_an_acceptance_rule_the_first_unchanged_iteration_ends_the_run(self, monkeypatch):
+        # --accept all, the previous algorithm: unchanged, so its results can be reproduced
+        result, stats, seeds = self._run(monkeypatch, max_iterations=10, acceptance=None)
+        assert seeds == ["A", "C"] and len(result) == 3
+        assert stats["convergence_reason"] == "ami_convergence"
+        assert stats["iterations"] == 1 and stats["confirming_iterations"] == 0
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

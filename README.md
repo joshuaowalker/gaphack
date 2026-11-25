@@ -352,7 +352,11 @@ The tool uses multiple convergence indicators:
 - **Global gap metrics**: Tracks barcode gap quality across all clusters
 - **Per-cluster convergence**: Detects when individual neighborhoods stabilize
 
-Refinement continues until AMI ≈ 1.0 (no changes) or maximum iterations reached.
+Refinement continues until an iteration changes nothing (AMI = 1.0) or the maximum number of
+iterations is reached. Within an iteration, a cluster whose neighborhood another scope already
+covers waits for the next one, so an unchanged iteration is followed by one more that examines
+the clusters still waiting. The run is converged when that iteration changes nothing either.
+(With `--accept all`, the first unchanged iteration ends the run.)
 
 #### Advanced Options
 
@@ -360,7 +364,7 @@ Refinement continues until AMI ≈ 1.0 (no changes) or maximum iterations reache
 # Custom convergence parameters
 gaphack-refine --input-dir clusters/ \
                --output-dir refined/ \
-               --max-iterations 20 \
+               --max-iterations 40 \
                --max-scope-size 500
 
 # Use BLAST instead of vsearch for proximity graph
@@ -580,7 +584,7 @@ This approach is useful for:
 ### Refinement Parameters (gaphack-refine)
 
 - `close_threshold` (required): Distance threshold for finding nearby clusters during refinement
-- `max_iterations` (CLI default: 20, library default: 10): Maximum refinement iterations before stopping
+- `max_iterations` (CLI default: 100, library default: 10): Maximum refinement iterations before stopping. A run stopped by the limit has not settled: on a 8,808-sequence test set the result at iteration 20 differed visibly from the settled one at iteration 26
 - `max_scope_size` (CLI default: 1000, library default: 300): Maximum sequences for full gapHACk refinement within a single scope
 - `split_max_size` (CLI default: 300, library default: `max_scope_size`): Largest cluster the split pass examines
 - `checkpoint_frequency` (default: 0): Checkpoint every N iterations (0=disabled)
@@ -782,7 +786,9 @@ The gaphack-refine tool optimizes cluster boundaries through iterative neighborh
    - Add context clusters beyond `close_threshold` (up to `max_scope_size` total sequences)
 4. **Apply Full gapHACk**: Run complete gap-optimized clustering on the scope
 5. **Update Clusters**: Replace input clusters with refined result if changed
-6. **Check Convergence**: Repeat iterations until AMI ≈ 1.0 or maximum iterations reached
+6. **Check Convergence**: Repeat iterations until one changes nothing (AMI = 1.0) and every
+   cluster's own neighborhood has been examined on the final clusters, or the maximum number of
+   iterations is reached
 
 #### MSA-based Distance Calculation
 
@@ -793,10 +799,11 @@ Each refinement scope uses SPOA to create a multiple sequence alignment for all 
 
 #### Convergence Criteria
 
-- **AMI = 1.0**: Perfect agreement between input and output (no changes)
+- **AMI = 1.0**: Perfect agreement between input and output (no changes), confirmed by an
+  iteration that examines every neighborhood the unchanged iteration skipped
 - **Global Gap Metrics**: Track barcode gap quality across all clusters using K-NN (K=3) approach
 - **Per-scope Convergence**: Individual neighborhoods marked as converged when unchanged
-- **Iteration Limit**: Default maximum of 10 iterations
+- **Iteration Limit**: Maximum of 100 iterations by default (library default: 10)
 
 #### Deterministic Seed Prioritization
 

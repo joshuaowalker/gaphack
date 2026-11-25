@@ -200,9 +200,19 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
 3. Iterate until convergence (AMI change < threshold)
 
 **Convergence Criteria**:
-- AMI change < 0.001 between iterations (stable clustering)
-- All scopes converged (no changes in last 2 iterations)
-- Maximum iterations reached (default: 10)
+- An iteration that changes nothing (AMI = 1.0), with every seed's own scope examined on those
+  clusters. An ordinary iteration skips a seed when another scope already holds one of its
+  clusters, so after an unchanged iteration that skipped seeds, one **confirming iteration**
+  examines exactly those seeds, holding none back (overlapping results are sorted out when they
+  are applied: `execute_refinement_operations(independent=True)`). If it changes something,
+  ordinary iterations resume. Only with an acceptance rule: under `--accept all` (and the
+  library default) the first unchanged iteration ends the run as before, because a change found
+  while confirming would restart the cycling (small set: 3 iterations before, the limit of 20
+  with confirmation)
+- Maximum iterations reached (CLI default 100, library default 10): reported as `iteration_limit`,
+  also when only the confirming iteration is missing. The limit is a safety net, not a setting to
+  tune: a run stopped by it is not near its settled result (Cortinariaceae at iteration 20 had
+  strong ARI 0.880, settled at iteration 26 with 0.832). The fidelity sets need 5 to 45 iterations
 
 **Refinement Configuration** (`cluster_refinement.py::RefinementConfig`):
 - `max_full_gaphack_size` (300): Maximum sequences for full gapHACk refinement

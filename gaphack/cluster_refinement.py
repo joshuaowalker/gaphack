@@ -1022,7 +1022,8 @@ def apply_full_gaphack_to_scope(scope_sequences: List[str], scope_headers: List[
 def execute_refinement_operations(
     current_clusters: Dict[str, List[str]],
     operations: List[Dict],
-    acceptance=None
+    acceptance=None,
+    independent: bool = False
 ) -> Tuple[Dict[str, List[str]], bool, Set[frozenset]]:
     """Execute all refinement operations, handling overlaps and tracking changes.
 
@@ -1031,6 +1032,10 @@ def execute_refinement_operations(
         operations: List of refinement operations to apply
         acceptance: Optional AcceptanceRule deciding which results to keep (default: all).
             A rejected scope's current state is marked converged, so it is not retried unchanged.
+        independent: The operations' scopes may overlap (a confirming iteration examines every
+            remaining seed on the same clusters). A result is then applied only if no cluster of
+            its scope ("scope_cluster_ids") belongs to a scope already changed in this call, so
+            each applied result was still computed on the neighbourhood it is applied to.
 
     Returns:
         Tuple of (next_clusters, changes_made, new_converged_scopes)
@@ -1038,6 +1043,7 @@ def execute_refinement_operations(
     next_clusters = current_clusters.copy()
     changes_made = False
     new_converged_scopes = set()
+    changed_scope_clusters: Set[str] = set()
 
     for op in operations:
         seed_id = op['seed_id']
@@ -1074,6 +1080,10 @@ def execute_refinement_operations(
             else:
                 outputs[output_id] = output_headers
 
+        if independent and changed_scope_clusters.intersection(op['scope_cluster_ids']):
+            logger.info(f"Skipping operation for seed {seed_id} - its neighbourhood changed in this iteration")
+            continue
+
         if acceptance is not None and not acceptance.decide(next_clusters, set(input_cluster_ids), outputs):
             core = frozenset(h for cid in input_cluster_ids for h in current_clusters[cid])
             pattern = frozenset(frozenset(current_clusters[cid]) for cid in input_cluster_ids)
@@ -1091,6 +1101,8 @@ def execute_refinement_operations(
             if input_id in next_clusters:
                 del next_clusters[input_id]
         next_clusters.update(outputs)
+        if independent:
+            changed_scope_clusters.update(op['scope_cluster_ids'])
 
         changes_made = True
 
@@ -1212,10 +1224,31 @@ def iterative_refinement(
 
     converged = False
 
+    # An iteration skips a seed when another scope already holds one of its clusters, and leaves
+    # it for the next iteration. If the iteration then changes nothing, those seeds' own scopes
+    # have still not been examined on the final clusters. So a run is not called converged until
+    # one more iteration has examined them (a confirming iteration; None in an ordinary one).
+    # A confirming iteration holds no seed back: the clusters have not changed, so every
+    # remaining scope can be examined as it is, and overlapping results are sorted out when
+    # they are applied (execute_refinement_operations, independent=True).
+    # This needs an acceptance rule. Without one every result is applied, so a change found
+    # while confirming restarts the cycling that the rule exists to stop (a 334-sequence set
+    # that used to stop after 3 iterations then ran to the limit of 20). There the first
+    # unchanged iteration still ends the run, as it always did.
+    unconfirmed_seeds: Optional[Set[str]] = None
+    confirming_iterations = 0
+    seeds_confirmed = 0
+
     while global_iteration < max_iterations:
         iteration_start = time.time()
         global_iteration += 1
-        logger.info(f"Refinement iteration {global_iteration}: {len(current_clusters)} clusters")
+        confirming = unconfirmed_seeds is not None
+        if confirming:
+            confirming_iterations += 1
+            logger.info(f"Refinement iteration {global_iteration}: {len(current_clusters)} clusters, unchanged; "
+                        f"examining the {len(unconfirmed_seeds)} seeds the last iteration skipped")
+        else:
+            logger.info(f"Refinement iteration {global_iteration}: {len(current_clusters)} clusters")
         cluster_order = cluster_ranks(current_clusters, header_order)
 
         # Build proximity graph for current cluster state
@@ -1239,6 +1272,8 @@ def iterative_refinement(
 
         # Track which clusters have been processed this iteration
         processed_this_iteration = set()
+        # Seeds skipped because another scope held one of their clusters
+        blocked_seeds: Set[str] = set()
 
         # Collect all refinement operations for this iteration
         refinement_operations = []
@@ -1251,7 +1286,9 @@ def iterative_refinement(
             'seeds_skipped_already_processed': 0,  # Seed was in a processed scope
             'seeds_skipped_neighborhood_changed': 0,  # Neighborhood modified this iteration
             'seeds_skipped_convergence': 0,
+            'seeds_skipped_already_examined': 0,  # confirming iteration: examined in the last one
             'seeds_skipped_other': 0,
+            'confirming': confirming,
             'scopes_cut_without_gap': 0  # no barcode gap in the scope: cut at the fallback distance
         }
 
@@ -1261,6 +1298,7 @@ def iterative_refinement(
         unique_sequences_processed = set()
         unique_sequences_converged = set()
         unique_sequences_neighborhood_changed = set()
+        unique_sequences_already_examined = set()
 
         # Calculate cluster priorities based on minimum per-sequence reclustering count
         refinement_start = time.time()
@@ -1298,7 +1336,14 @@ def iterative_refinement(
         for seed_id in seed_list:
             seeds_processed += 1  # Increment for every seed
 
+            if confirming and seed_id not in unconfirmed_seeds:
+                # Its scope was examined in the last iteration, and nothing has changed since
+                iteration_stats['seeds_skipped_already_examined'] += 1
+                unique_sequences_already_examined.update(current_clusters[seed_id])
+                continue
+
             if seed_id in processed_this_iteration:
+                blocked_seeds.add(seed_id)
                 iteration_stats['seeds_skipped_already_processed'] += 1
                 # Note: sequences from this seed are already in unique_sequences_processed
                 # from when the seed was processed as part of another scope
@@ -1325,6 +1370,7 @@ def iterative_refinement(
             # If so, skip because the proximity graph is stale for this neighborhood
             scope_has_processed_clusters = any(cid in processed_this_iteration for cid in scope_cluster_ids)
             if scope_has_processed_clusters:
+                blocked_seeds.add(seed_id)
                 iteration_stats['seeds_skipped_neighborhood_changed'] += 1
                 # Track sequences in this scope (will be deduplicated against processed later)
                 unique_sequences_neighborhood_changed.update(scope_headers)
@@ -1470,6 +1516,7 @@ def iterative_refinement(
             refinement_operations.append({
                 'seed_id': seed_id,
                 'input_cluster_ids': set(core_cluster_ids),
+                'scope_cluster_ids': set(scope_cluster_ids),
                 'output_clusters': refined_clusters,
                 'context_headers': context_headers,
                 'scope_signature': post_refinement_signature,
@@ -1480,8 +1527,12 @@ def iterative_refinement(
             for header in scope_headers:
                 sequence_recluster_count[header] += 1
 
-            # Mark all input clusters as processed
-            processed_this_iteration.update(scope_cluster_ids)
+            # Mark all input clusters as processed: their neighbourhoods wait for the next
+            # iteration. A confirming iteration holds nothing back
+            if confirming:
+                seeds_confirmed += 1
+            else:
+                processed_this_iteration.update(scope_cluster_ids)
 
             # Track unique clusters and sequences in processed scopes
             unique_clusters_processed.update(scope_cluster_ids)
@@ -1514,12 +1565,14 @@ def iterative_refinement(
             next_clusters, changes_made, new_converged = execute_refinement_operations(
                 current_clusters=current_clusters,
                 operations=refinement_operations,
-                acceptance=acceptance
+                acceptance=acceptance,
+                independent=confirming
             )
         else:
             next_clusters, changes_made, new_converged = execute_refinement_operations(
                 current_clusters=current_clusters,
-                operations=refinement_operations
+                operations=refinement_operations,
+                independent=confirming
             )
 
         # Update converged scopes
@@ -1540,7 +1593,8 @@ def iterative_refinement(
         accounted_seeds = (iteration_stats['seeds_processed'] +
                           iteration_stats['seeds_skipped_already_processed'] +
                           iteration_stats['seeds_skipped_neighborhood_changed'] +
-                          iteration_stats['seeds_skipped_convergence'])
+                          iteration_stats['seeds_skipped_convergence'] +
+                          iteration_stats['seeds_skipped_already_examined'])
         iteration_stats['seeds_skipped_other'] = total_seeds - accounted_seeds
 
         # Compute unique counts with precedence: processed > converged > neighborhood_changed
@@ -1549,6 +1603,10 @@ def iterative_refinement(
         unique_sequences_neighborhood_changed_only = (unique_sequences_neighborhood_changed -
                                                       unique_sequences_processed -
                                                       unique_sequences_converged)
+        unique_sequences_already_examined_only = (unique_sequences_already_examined -
+                                                  unique_sequences_processed -
+                                                  unique_sequences_converged -
+                                                  unique_sequences_neighborhood_changed)
 
         # Store final counts in iteration_stats
         iteration_stats['clusters_processed'] = len(unique_clusters_processed)
@@ -1560,13 +1618,15 @@ def iterative_refinement(
         iteration_stats['sequences_skipped_neighborhood_changed'] = len(unique_sequences_neighborhood_changed_only)
         # Note: sequences_skipped_already_processed is always 0 (those sequences are in processed)
         iteration_stats['sequences_skipped_already_processed'] = 0
+        iteration_stats['sequences_skipped_already_examined'] = len(unique_sequences_already_examined_only)
 
         # Verify all sequences are accounted for
         total_sequences_in_clusters = sum(len(headers) for headers in current_clusters.values())
         accounted_sequences = (iteration_stats['sequences_processed'] +
                               iteration_stats['sequences_skipped_convergence'] +
                               iteration_stats['sequences_skipped_neighborhood_changed'] +
-                              iteration_stats['sequences_skipped_already_processed'])
+                              iteration_stats['sequences_skipped_already_processed'] +
+                              iteration_stats['sequences_skipped_already_examined'])
         if accounted_sequences != total_sequences_in_clusters:
             logger.warning(f"Sequence accounting mismatch: {accounted_sequences} accounted, "
                           f"{total_sequences_in_clusters} total in clusters")
@@ -1589,6 +1649,10 @@ def iterative_refinement(
         logger.info(f"    - Skipped (convergence): {iteration_stats['seeds_skipped_convergence']} seeds, "
                    f"{iteration_stats['clusters_skipped_convergence']} clusters, "
                    f"{iteration_stats['sequences_skipped_convergence']} sequences")
+        if confirming:
+            logger.info(f"    - Skipped (examined in the last iteration): "
+                       f"{iteration_stats['seeds_skipped_already_examined']} seeds, "
+                       f"{iteration_stats['sequences_skipped_already_examined']} sequences")
         if iteration_stats['seeds_skipped_other'] != 0:
             logger.warning(f"    - Skipped (other/ERROR): {iteration_stats['seeds_skipped_other']}")
 
@@ -1642,12 +1706,19 @@ def iterative_refinement(
                     base_output_dir=checkpoint_output_dir
                 )
 
-        # Check convergence: AMI = 1.0 means perfect agreement (identical clustering)
+        # Check convergence: AMI = 1.0 means perfect agreement (identical clustering), and it is
+        # convergence once no seed's own scope is left unexamined on these clusters
         if iteration_ami == 1.0:
-            logger.info(f"Convergence achieved at iteration {global_iteration} (AMI = 1.0)")
-            tracking_info.summary_stats = {'convergence_reason': 'ami_convergence'}
-            converged = True
-            break
+            if not blocked_seeds or acceptance is None:
+                logger.info(f"Convergence achieved at iteration {global_iteration} (AMI = 1.0)")
+                tracking_info.summary_stats = {'convergence_reason': 'ami_convergence'}
+                converged = True
+                break
+            unconfirmed_seeds = blocked_seeds
+            logger.info(f"Iteration {global_iteration} changed nothing, with {len(blocked_seeds)} seeds "
+                        f"skipped behind other scopes: one more iteration examines them")
+        else:
+            unconfirmed_seeds = None
 
         current_clusters = next_clusters
 
@@ -1677,6 +1748,8 @@ def iterative_refinement(
         'cluster_count_change': len(current_clusters) - len(all_clusters),
         'iterations': global_iteration,
         'converged_scopes_count': len(converged_scopes),
+        'confirming_iterations': confirming_iterations,
+        'seeds_confirmed': seeds_confirmed,
         'scopes_cut_without_gap': scopes_cut_without_gap,
         'scopes_merged_without_gap': scopes_merged_without_gap,
         'timing': timing
