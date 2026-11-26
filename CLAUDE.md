@@ -310,6 +310,31 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
   placement stays proportional because its distances are per pair overlap. The `refine_clusters`
   library call still accepts fractions (`min_split` rounded by `fast_merge_threshold`)
 
+### Invariants of the Refinement Loop
+Each of these was broken once without any error, so each now has a check or a test
+(`tests/test_refine_no_loss.py`, `tests/test_two_pass_refinement.py`):
+
+- **Every input sequence is in the result.** `refine_clusters` compares the input headers with
+  the final clusters and raises if any is missing. A loss is otherwise silent: what remains is
+  still a valid partition, and the conflict check passes.
+- **A new cluster never takes the id of a live one.** New ids come from one `ClusterIDGenerator`,
+  which `refine_clusters` and `iterative_refinement` first move past every id in the input
+  (`reserve`). Clusters read from a checkpoint or from `--preserve-ids` output carry ids from an
+  earlier run; numbering from 1 again replaced live clusters (45 of 4,610 sequences lost on a
+  resumed run). `execute_refinement_operations` raises rather than overwrite.
+- **A result is a change only if the core clusters change.** A scope holds core clusters and,
+  when close is above max_lump, context clusters that never move. A result that only regroups
+  context is not applied: applying it reissued the core's ids, and the loop tracks seeds by id.
+- **Clusters that share a sequence always count as a change.** They are not a partition, so
+  `compute_ami_for_refinement` compares them with the output as sets of clusters, not by labels
+  (a shared sequence would take the label of whichever cluster a set happened to yield last).
+- **`unassigned.fasta` passes through.** Its records take no part in refinement; the command
+  reads their sequences separately (`load_unassigned_sequences`) and writes them back.
+
+Checkpoints are `<output>/<timestamp>_iterNNN/` (clusters plus `state.json`), written every
+iteration by the command (`--checkpoint-frequency`, library default 0). A run resumes when its
+input folder holds a `state.json`; the final folder does not, so it starts a new run.
+
 ### Result Tracking and Reproducibility
 The `ProcessingStageInfo` dataclass (`refinement_types.py`) provides comprehensive tracking:
 
@@ -446,9 +471,6 @@ The refinement system includes infrastructure for incremental/streaming clusteri
    - Sparse datasets might benefit from lower K
    - Could adapt K based on dataset characteristics
 
-3. **Target percentile consistency**: Hardcoded 95th in `target_clustering.py:309`
-   - Should respect `target_percentile` parameter
-   - Simple fix but affects behavior with non-default percentiles
 
 ### Performance Optimization Opportunities
 

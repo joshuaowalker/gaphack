@@ -36,6 +36,10 @@ def _default_count(count: int, length: int) -> int:
     return int(count * length / REFERENCE_LENGTH + 0.5)
 
 
+class ThresholdError(ValueError):
+    """Thresholds that cannot be used together. The message is for the user; no traceback needed."""
+
+
 @dataclass(frozen=True)
 class ResolvedThresholds:
     """Whole-mismatch thresholds for one run, with the distances that implement them."""
@@ -127,9 +131,9 @@ class MismatchThresholds:
         for name in ("min_split", "max_lump", "close", "placement_margin", "fallback_cut"):
             value = getattr(self, name)
             if value is not None and (not isinstance(value, int) or value < 0):
-                raise ValueError(f"{name} must be a whole number of mismatches >= 0, got {value!r}")
+                raise ThresholdError(f"{name} must be a whole number of mismatches >= 0, got {value!r}")
         if self.close is not None and self.legacy_close_fraction is not None:
-            raise ValueError("Give close or legacy_close_fraction, not both")
+            raise ThresholdError("Give close or legacy_close_fraction, not both")
 
     def for_length(self, length: int, with_fallback: bool = True,
                    with_merge: bool = False) -> ResolvedThresholds:
@@ -151,10 +155,10 @@ class MismatchThresholds:
             close = max_lump if self.close is None else self.close
 
         if min_split >= max_lump and not (min_split == 0 and max_lump == 0):
-            raise ValueError(f"min_split ({min_split} mismatches) must be below max_lump "
+            raise ThresholdError(f"min_split ({min_split} mismatches) must be below max_lump "
                              f"({max_lump} mismatches) at median length {length}")
         if close < max_lump:
-            raise ValueError(f"close ({close} mismatches) must be at least max_lump ({max_lump} mismatches)")
+            raise ThresholdError(f"close ({close} mismatches) must be at least max_lump ({max_lump} mismatches)")
 
         fallback_cut = None
         if with_fallback and self.fallback_cut is None:
@@ -162,7 +166,7 @@ class MismatchThresholds:
         elif with_fallback:
             fallback_cut = self.fallback_cut
             if not min_split <= fallback_cut <= max_lump:
-                raise ValueError(f"fallback_cut ({fallback_cut} mismatches) must lie from min_split "
+                raise ThresholdError(f"fallback_cut ({fallback_cut} mismatches) must lie from min_split "
                                  f"({min_split}) to max_lump ({max_lump}) at median length {length}")
 
         uses_default = (None in (self.min_split, self.max_lump, self.placement_margin)

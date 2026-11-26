@@ -122,6 +122,15 @@ class ClusterIDGenerator:
         self.stage_suffix = get_stage_suffix(stage_name, refinement_count)
         self.counter = starting_number if starting_number is not None else 1
 
+    def reserve(self, existing_ids) -> None:
+        """Never issue an id that is already in use: number on from the highest among them.
+
+        Clusters read from a checkpoint, or from output written with --preserve-ids, carry ids
+        this generator issued in an earlier run. Numbering from 1 again would issue the same
+        ids, and a new cluster would replace a live one of the same name.
+        """
+        self.counter = max(self.counter, get_next_cluster_number(dict.fromkeys(existing_ids)))
+
     def next_id(self) -> str:
         """Generate next sequential cluster ID with stage suffix."""
         cluster_id = format_cluster_id(self.counter, self.stage_suffix)

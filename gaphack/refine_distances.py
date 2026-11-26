@@ -49,6 +49,17 @@ NEAR_VERSION = 2
 _FIB = np.uint64(0x9E3779B97F4A7C15)
 
 
+class MissingProgramError(RuntimeError):
+    """An external program the chosen options need is not on the PATH."""
+
+
+# gaphack-refine's defaults use vsearch three times: for these distances' near lists, for the
+# proximity graph, and for placing partials. This is the one combination that needs none of them
+WITHOUT_VSEARCH = ("vsearch was not found on the PATH, and the default distances, final stages and "
+                   "proximity graph need it. Install vsearch, or run without it on BLAST+ and SPOA: "
+                   "--search-method blast --distance spoa --accept all --no-split-pass --no-placement")
+
+
 def scorer_versions() -> str:
     """The installed versions of the libraries that decide a pair's distance.
 
@@ -507,9 +518,7 @@ def build_distance_store(headers: Sequence[str], sequences: Sequence[str], radiu
         candidates = store.build_near(radius)
     except FileNotFoundError as e:
         store.close()
-        raise RuntimeError("Context-free distances need vsearch on the PATH. Install it, or use "
-                           "SPOA with no whole-set stages: --distance spoa --accept all "
-                           "--no-split-pass --no-placement") from e
+        raise MissingProgramError(WITHOUT_VSEARCH) from e
     logger.info(f"Near-neighbour lists: {candidates} candidate pairs, {store.computed} aligned")
     if cache_directory is not None:
         store.save(cache_directory)

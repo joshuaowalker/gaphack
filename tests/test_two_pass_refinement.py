@@ -383,6 +383,85 @@ class TestConfirmingIteration:
         assert stats["convergence_reason"] == "ami_convergence"
         assert stats["iterations"] == 1 and stats["confirming_iterations"] == 0
 
+    def test_a_result_that_only_regroups_context_is_not_applied(self):
+        """Context clusters never move, so such a result would only reissue the core's ids."""
+        current = {"A": ["a1", "a2"], "B": ["b1"], "C": ["c1"]}
+        operation = {
+            "seed_id": "A", "input_cluster_ids": {"A", "B"}, "scope_cluster_ids": {"A", "B", "C"},
+            "context_headers": {"c1"}, "ami": 0.6,
+            # The core is as it was; the context sequence c1 was put with b1
+            "output_clusters": {"new1": ["a1", "a2"], "new2": ["b1", "c1"]},
+            "scope_signature": (frozenset(["a1", "a2", "b1", "c1"]),
+                                frozenset([frozenset(["a1", "a2"]), frozenset(["b1", "c1"])])),
+        }
+        for independent in (False, True):
+            result, changed, converged = execute_refinement_operations(current, [operation],
+                                                                       independent=independent)
+            assert not changed
+            assert result == current
+            # The scope is remembered as it stands, context included, so it is not clustered again
+            assert (frozenset(["a1", "a2", "b1", "c1"]),
+                    frozenset([frozenset(["a1", "a2"]), frozenset(["b1"]), frozenset(["c1"])])) in converged
+
+    @pytest.mark.parametrize("scenario, expected", [
+        # A's scope has core A, B and context C, and only regroups C. B waits behind it, and
+        # B's own scope reaches D, where B and D belong together
+        ("blocked_seed", [["a1", "a2", "a3"], ["b1", "b2", "d1"], ["c1"]]),
+        # D's scope has context C and only regroups it. In the confirming iteration that no-op
+        # comes before B's scope, where B and C belong together
+        ("overlapping_change", [["a1", "a2", "a3"], ["b1", "b2", "c1"], ["d1"]]),
+    ])
+    def test_context_regrouping_does_not_hide_a_change(self, monkeypatch, scenario, expected):
+        from gaphack import cluster_refinement as cr
+        from gaphack.cluster_refinement import RefinementConfig, iterative_refinement
+        clusters = {"A": ["a1", "a2", "a3"], "B": ["b1", "b2"], "C": ["c1"], "D": ["d1"]}
+        headers = [h for members in clusters.values() for h in members]
+        sequences = ["A" * 10 + "CGT"[i % 3] * (i + 1) for i in range(len(headers))]
+        state, issued = {}, []
+
+        def id_of(all_clusters, name):
+            return next((cid for cid, members in all_clusters.items() if set(members) == set(clusters[name])), None)
+
+        def scope_of(seed_clusters, all_clusters, *args, **kwargs):
+            (seed,) = seed_clusters
+            name = next((n for n, members in clusters.items() if set(members) == set(all_clusters[seed])), None)
+            if scenario == "blocked_seed":
+                core_names = {"A": ["A", "B"], "B": ["B", "D"]}.get(name, [name])
+                context_names = {"A": ["C"]}.get(name, [])
+            else:
+                core_names = {"A": ["A", "B", "C"], "B": ["B", "C"]}.get(name, [name])
+                context_names = {"D": ["C"]}.get(name, [])
+            core = [seed] if name is None else [c for c in (id_of(all_clusters, n) for n in core_names) if c]
+            context = [] if name is None else [c for c in (id_of(all_clusters, n) for n in context_names) if c]
+            ids = core + context
+            scope_headers = [h for cid in ids for h in all_clusters[cid]]
+            state.update(seed=name, groups=[list(all_clusters[cid]) for cid in ids])
+            return ids, core, [sequences[headers.index(h)] for h in scope_headers], scope_headers
+
+        def cluster_scope(scope_sequences, scope_headers, *args, **kwargs):
+            def named(groups):
+                issued.extend(f"new{len(issued) + k + 1}" for k in range(len(groups)))
+                return dict(zip(issued[-len(groups):], groups)), {}
+            seed, members = state["seed"], set(scope_headers)
+            if scenario == "blocked_seed" and seed == "A" and "c1" in members:
+                return named([["a1", "a2", "a3"], ["b1", "b2", "c1"]])     # only the context differs
+            if scenario == "blocked_seed" and seed == "B" and members == {"b1", "b2", "d1"}:
+                return named([["b1", "b2", "d1"]])
+            if scenario == "overlapping_change" and seed == "D" and members == {"d1", "c1"}:
+                return named([["d1", "c1"]])                                # only the context differs
+            if scenario == "overlapping_change" and seed == "B" and members == {"b1", "b2", "c1"}:
+                return named([["b1", "b2", "c1"]])
+            return named(state["groups"])
+
+        monkeypatch.setattr(cr, "ClusterGraph", lambda *args, **kwargs: object())
+        monkeypatch.setattr(cr, "build_refinement_scope", scope_of)
+        monkeypatch.setattr(cr, "apply_full_gaphack_to_scope_with_metadata", cluster_scope)
+        result, info = iterative_refinement(clusters, sequences, headers, min_split=0.005, max_lump=0.02,
+                                            target_percentile=95, close_threshold=0.03, max_iterations=10,
+                                            config=RefinementConfig(), acceptance=self._AcceptEverything())
+        assert sorted(sorted(members) for members in result.values()) == expected
+        assert info.summary_stats["convergence_reason"] == "ami_convergence"
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

@@ -6,6 +6,7 @@ cluster assignments from any clustering tool.
 
 import argparse
 import logging
+import shutil
 import sys
 import time
 import datetime
@@ -21,10 +22,51 @@ from .cluster_refinement import (
     RefinementConfig, verify_no_conflicts,
     content_ranks, cluster_ranks
 )
+from .refine_distances import MissingProgramError, WITHOUT_VSEARCH
+from .refine_thresholds import ThresholdError
 from .refinement_types import ClusterIDGenerator, ProcessingStageInfo
 from .version import __version__
 
 logger = logging.getLogger(__name__)
+
+
+class InputError(Exception):
+    """A problem with the input folder that the user can fix. Reported without a traceback."""
+
+
+def missing_programs(args) -> Optional[str]:
+    """What to tell the user when a program the chosen options always need is not on the PATH.
+
+    The pairwise distances need vsearch too, but not when a saved cache supplies them; that
+    case is reported when it arises (MissingProgramError).
+    """
+    def absent(*programs):
+        return [p for p in programs if shutil.which(p) is None]
+
+    if absent("vsearch") and (args.search_method == "vsearch" or args.set_aside_partials is not None):
+        return WITHOUT_VSEARCH
+    if args.search_method == "blast" and absent("blastn", "makeblastdb"):
+        return ("--search-method blast needs NCBI BLAST+ (blastn and makeblastdb), which was not "
+                "found on the PATH. Install it, or use the default --search-method vsearch.")
+    if args.distance == "spoa" and absent("spoa"):
+        return ("--distance spoa needs SPOA, which was not found on the PATH. Install it, or use "
+                "the default --distance affine.")
+    return None
+
+
+def is_unassigned_file(fasta_file: Path) -> bool:
+    """unassigned.fasta holds sequences that belong to no cluster. They are not refined."""
+    return fasta_file.stem.lower() == "unassigned"
+
+
+def load_unassigned_sequences(input_dir: Path) -> Dict[str, str]:
+    """header -> sequence for the records of unassigned.fasta, which pass through unchanged."""
+    records: Dict[str, str] = {}
+    for fasta_file in sorted(list(input_dir.glob("*.fasta")) + list(input_dir.glob("*.fa"))):
+        if is_unassigned_file(fasta_file):
+            for record in SeqIO.parse(fasta_file, "fasta"):
+                records[record.id] = str(record.seq)
+    return records
 
 
 def _tie_break_epsilon_type(value: str):
@@ -84,7 +126,7 @@ def load_clusters_from_directory(input_dir: Path) -> Tuple[
         cluster_id = fasta_file.stem  # Filename without extension
 
         # Special handling for unassigned.fasta
-        if cluster_id.lower() == "unassigned":
+        if is_unassigned_file(fasta_file):
             logger.info(f"Loading unassigned sequences from {fasta_file.name}")
             for record in SeqIO.parse(fasta_file, "fasta"):
                 unassigned_headers.append(record.id)
@@ -451,7 +493,8 @@ def write_output_clusters(
     unassigned_headers: List[str],
     output_dir: Path,
     header_mapping: Dict[str, str],
-    renumber: bool = True
+    renumber: bool = True,
+    unassigned_sequences: Optional[Dict[str, str]] = None
 ) -> Dict[str, str]:
     """Write cluster FASTA files to output directory.
 
@@ -463,12 +506,15 @@ def write_output_clusters(
         output_dir: Output directory path
         header_mapping: Dict mapping sequence ID to full header (ID + description)
         renumber: If True, renumber clusters by size (largest = cluster_00001)
+        unassigned_sequences: header -> sequence for the unassigned records, which are not
+            among ``headers`` because they take no part in refinement
 
     Returns:
         Dict mapping original_cluster_id → final_cluster_id
     """
     # Create header to sequence mapping
     header_to_seq = {header: seq for header, seq in zip(headers, sequences)}
+    unassigned_seq = dict(unassigned_sequences or {})
 
     # Optionally renumber by size
     if renumber:
@@ -531,8 +577,8 @@ def write_output_clusters(
 
         records = []
         for header in unassigned_headers:
-            if header in header_to_seq:
-                seq = header_to_seq[header]
+            if header in unassigned_seq or header in header_to_seq:
+                seq = unassigned_seq[header] if header in unassigned_seq else header_to_seq[header]
 
                 # Get full header from mapping and preserve original metadata
                 full_header = header_mapping.get(header, header)
@@ -550,6 +596,8 @@ def write_output_clusters(
                     description=full_description
                 )
                 records.append(record)
+            else:
+                logger.warning(f"Unassigned header '{header}' has no sequence and was not written")
 
         with open(unassigned_file, 'w') as f:
             SeqIO.write(records, f, "fasta-2line")
@@ -807,8 +855,17 @@ def main():
         logger.info(f"gaphack-refine v{__version__}")
         logger.info(f"Loading clusters from {args.input_dir}")
 
+        problem = missing_programs(args)
+        if problem:
+            raise InputError(problem)
+
         load_start = time.time()
-        clusters, sequences, headers, unassigned_headers, header_mapping = load_clusters_from_directory(args.input_dir)
+        try:
+            clusters, sequences, headers, unassigned_headers, header_mapping = load_clusters_from_directory(args.input_dir)
+        except (FileNotFoundError, ValueError) as e:
+            raise InputError(str(e)) from e
+        # Unassigned sequences take no part in refinement and are written back as they came
+        unassigned_sequences = load_unassigned_sequences(args.input_dir) if unassigned_headers else {}
         timing['loading'] = time.time() - load_start
 
         # Orient sequences if organism is specified
@@ -832,7 +889,6 @@ def main():
                 clusters[cid] = [h for h in clusters[cid] if h in kept]
                 if not clusters[cid]:
                     del clusters[cid]
-            unassigned_headers = [h for h in unassigned_headers if h in kept]
 
         if len(clusters) < 2:
             logger.error(f"At least 2 clusters required for refinement (found {len(clusters)})")
@@ -969,7 +1025,8 @@ def main():
             unassigned_headers=unassigned_headers,
             output_dir=final_output_dir,
             header_mapping=header_mapping,
-            renumber=renumber
+            renumber=renumber,
+            unassigned_sequences=unassigned_sequences
         )
 
         write_cluster_tables(final_output_dir, current_clusters, refinement_info, id_mapping)
@@ -1071,6 +1128,10 @@ def main():
         logger.info(f"  Output: {final_output_dir}")
         logger.info("=" * 60)
 
+    except (InputError, ThresholdError, MissingProgramError) as e:
+        # The input, the options or the environment: the message says what to change
+        logger.error(str(e))
+        sys.exit(1)
     except Exception as e:
         logger.error(f"Refinement failed: {e}", exc_info=True)
         sys.exit(1)
