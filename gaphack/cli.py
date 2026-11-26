@@ -4,6 +4,7 @@ Command-line interface for gapHACk.
 
 import argparse
 import logging
+import os
 import numpy as np
 import json
 import sys
@@ -66,7 +67,9 @@ Examples:
     # Output options
     parser.add_argument(
         '-o', '--output',
-        help='Output base path for clustering results (default: input basename)'
+        help='Output base path for clustering results (default: input basename). A folder in the '
+             'path is created if missing; a path ending in / is a folder, and the files in it are '
+             'named after the input'
     )
     parser.add_argument(
         '--format',
@@ -95,8 +98,9 @@ Examples:
         default=95,
         choices=range(50, 101),
         metavar='[50-100]',
-        help='Percentile gap to optimize (default: 95). Only used with --gap-method global. '
-             'Local gap method uses hardcoded multi-percentile calculation [90, 95, 100].'
+        help='Percentile gap to optimize (default: 95). In target mode (--target) it is the '
+             'percentile for linkage and gap. Otherwise it is only used with --gap-method global: '
+             'the local gap method uses a hardcoded multi-percentile calculation [90, 95, 100].'
     )
     parser.add_argument(
         '--gap-method',
@@ -196,13 +200,17 @@ Examples:
         logging.error("Error: --alpha can only be used with --gap-method local")
         sys.exit(1)
 
-    if args.gap_method == 'local' and args.target_percentile != 95:
-        logging.error("Error: --target-percentile can only be used with --gap-method global. "
+    # Target mode grows one cluster and takes the percentile for its linkage and gap, whatever
+    # the gap method; only full clustering with the local gap has no use for it
+    if not args.target and args.gap_method == 'local' and args.target_percentile != 95:
+        logging.error("Error: --target-percentile can only be used with --gap-method global or --target. "
                      "Local gap uses hardcoded multi-percentile calculation [90, 95, 100].")
         sys.exit(1)
 
     if args.min_split < 0 or args.max_lump <= 0 or args.min_split >= args.max_lump:
-        logging.error("Error: --min-split must be >= 0 and strictly less than --max-lump (which must be > 0)")
+        logging.error(f"Error: --min-split ({args.min_split:g}) must be >= 0 and strictly less than "
+                      f"--max-lump ({args.max_lump:g}, which must be > 0). The default --min-split is "
+                      f"0.01, so give a smaller one together with a --max-lump at or below it.")
         sys.exit(1)
 
     try:
@@ -246,6 +254,14 @@ Examples:
                 # For TSV/text, add appropriate extension
                 ext = '.tsv' if args.format == 'tsv' else '.txt'
                 args.output = input_paths[0].stem + ext
+        elif args.output.endswith(('/', os.sep)):
+            # A folder: name the files after the first input, inside it
+            ext = {'tsv': '.tsv', 'text': '.txt'}.get(args.format, '')
+            args.output = str(Path(args.output) / (input_paths[0].stem + ext))
+
+        # Make the output folder now: a missing one would otherwise stop the run only after
+        # the clustering had finished
+        Path(args.output).parent.mkdir(parents=True, exist_ok=True)
 
         # Load sequences or distance matrix
         if args.distance_matrix:

@@ -117,6 +117,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   results.
 
 ### Fixed
+- **gaphack-refine could lose sequences when resumed from a checkpoint.** A resumed run numbered
+  its new clusters from 1 again, and a new cluster given the id of a live one replaced it. The
+  replaced cluster's sequences were missing from the output, and the run still reported success.
+  On a 4,610-sequence test set stopped after 4 iterations and resumed, 45 sequences were lost.
+  The same happened to output written with `--preserve-ids` and refined again. Releases 0.7.x
+  have the same code. Numbering now continues above every id in use, a new cluster can no
+  longer replace a live one, and a run stops with an error if any input sequence is missing
+  from its result. The resumed test run now ends with the same clusters as the uninterrupted one.
+- **gaphack-refine dropped the sequences of `unassigned.fasta`.** The file's records were read
+  without their sequences, so `unassigned.fasta` was written empty. They now pass through to
+  the output unchanged, also with `--organism`.
+- **gaphack-refine resolves input clusters that share a sequence the same way every time.**
+  Whether such a neighborhood counted as changed depended on the order of a set, which Python
+  varies from run to run. On a 9-cluster input with two shared sequences, five of six runs
+  failed with conflicts remaining or ran to the iteration limit. Clusters that share a sequence
+  now always count as a change to apply.
+- **gaphack-refine with `--close-mismatches` above `--max-lump-mismatches` could miss a change.**
+  A neighborhood's result that only regrouped its context clusters, which never move, was
+  applied anyway and gave the unchanged clusters new ids. A cluster waiting to be examined could
+  then be taken for one already examined, or a real change beside it could be dropped, and the
+  run reported convergence. Such a result is no longer applied. Runs at the default, where
+  close equals max-lump and there are no context clusters, are not affected: six ITS test sets
+  give the same clusters as before.
+- **`gaphack -o folder/name` no longer fails when the folder does not exist.** The run used to
+  stop only after clustering had finished. The folder is now created at the start. A path ending
+  in `/` is a folder, and the files in it are named after the input.
+- **`gaphack --target` accepts `--target-percentile` with the default gap method.** It was
+  rejected unless `--gap-method global` was also given, although target mode takes the
+  percentile for its linkage and gap whatever the gap method.
+- **Clearer messages when something is missing.** gaphack-refine without vsearch printed a
+  traceback, and the options it suggested needed vsearch too; it now says what to install, and
+  that `--search-method blast --distance spoa --accept all --no-split-pass --no-placement` runs
+  on BLAST+ and SPOA alone. `gaphack` and `gaphack-blast` without SPOA now say that SPOA was not
+  found, instead of blaming divergent sequences. A missing or empty input folder, and thresholds
+  that contradict each other, are reported in one line without a traceback.
 - **gaphack-refine could report convergence without having examined every neighborhood**:
   within an iteration, a cluster whose neighborhood another scope already covers is left for
   the next iteration. When an iteration changed nothing, the run stopped as converged, although
@@ -191,8 +226,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.919, 0.810 and 0.899 in the file's own order and 0.943, 0.875 and 0.953 in
   another. Results were steady for a min-split of 5 to 8 mismatches, and 0.01
   is 5 to 7 at median lengths of 500 to 800 bp; for much longer sequences set
-  `--min-split` to about 6 divided by the median length. See "Default
-  thresholds" in the README.
+  `--min-split` to about 6 divided by the median length. A command that sets
+  only `--max-lump`, at 0.01 or less, now stops with an error, because the
+  default `--min-split` is no longer below it: give a smaller `--min-split` as
+  well. The library classes do not stop; they log a warning when `min_split` is
+  above `max_lump`. See "Default thresholds" in the README.
 - **SPOA MSA scoring switched from linear gap penalties to SPOA defaults**
   (convex).
   Benchmarking showed identical partitions on every labeled test set and 2-4x
