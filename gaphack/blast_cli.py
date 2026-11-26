@@ -121,8 +121,8 @@ Output fields:
     parser.add_argument(
         '--min-split',
         type=float,
-        default=0.005,
-        help='Minimum distance to split clusters (default: 0.005 = 99.5%% identity)'
+        default=0.01,
+        help='Minimum distance to split clusters (default: 0.01 = 99%% identity; 0.005 before 0.8.0)'
     )
     parser.add_argument(
         '--max-lump',

@@ -83,7 +83,7 @@ gaphack-blast input.fasta --format json
   ],
   "diagnostics": {
     "method": "gap-optimized-target-clustering",
-    "min_split": 0.005,
+    "min_split": 0.01,
     "max_lump": 0.02,
     "normalization_length": 650,
     "identity_metric": "MycoBLAST-adjusted (homopolymer-normalized, indel-normalized)",
@@ -309,7 +309,7 @@ wider gap.
 
 | Parameter | Default | CLI Flag | Effect |
 |-----------|---------|----------|--------|
-| `min_split` | 0.005 (99.5%) | `--min-split` | Sequences within this distance always merge |
+| `min_split` | 0.01 (99.0%) | `--min-split` | Sequences within this distance always merge |
 | `max_lump` | 0.02 (98.0%) | `--max-lump` | Sequences beyond this distance never merge |
 | `target_percentile` | 100 | `--target-percentile` | Linkage/gap percentile; 100 is complete linkage (`gaphack --target` uses 95) |
 | `find_nearest_cluster` | False | `--nearest-cluster` | Also form and report the nearest cluster |
@@ -317,6 +317,17 @@ wider gap.
 **Tuning guidance**:
 - Decrease `min_split` for more conservative clustering (fewer false positives)
 - Increase `max_lump` to consider more distant sequences as potential conspecifics
+
+**Why `min_split` is 0.01** (it was 0.005 before 0.8.0): since 0.8.0 a length difference in a
+homopolymer run shorter than 6 counts as a mismatch, which puts close sequences about 2
+mismatches farther apart on ITS. On 480 simulated result pages (240 queries with their 50 or
+100 nearest sequences), F1 of the query's cluster against the query's curated name was 0.880
+in 0.7.2, 0.875 in 0.8.0 with 0.005 and 0.900 with 0.01. With `target_percentile=95` the three
+figures are 0.882, 0.883 and 0.903. The README's "Default thresholds" section has the details.
+The thresholds are fractions of the median sequence length, so for sequences much longer than
+ITS set `min_split` to about 6 divided by the median length. To keep the 0.7.x distances and
+thresholds, pass `--hp-normalize-min-length 1 --min-split 0.005`, or
+`BlastAnalyzer(min_split=0.005, hp_normalize_min_length=1)`.
 
 ## Integration Patterns
 

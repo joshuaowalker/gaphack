@@ -6,7 +6,7 @@ A Python package for DNA barcode clustering that optimizes for the barcode gap b
 
 gapHACk implements a two-phase clustering algorithm designed for DNA barcoding applications:
 
-1. **Phase 1**: Fast greedy lumping below the min-split threshold (default 0.5% distance)
+1. **Phase 1**: Fast greedy lumping below the min-split threshold (default 1% distance)
 2. **Phase 2**: Gap-aware optimization using gap-based heuristic to find optimal clustering
 
 The algorithm focuses on maximizing the "barcode gap" - the separation between intra-species and inter-species distances at a specified percentile (default P95) to handle outliers robustly.
@@ -287,7 +287,7 @@ gaphack-refine sets its distance thresholds as whole numbers of mismatches, beca
 
 These defaults are for full ITS (median lengths of 500 to 699 bp). At other median lengths they scale with length and a warning asks you to set counts for that locus. Counts you give are used as they are. `--set-aside-partials` applies the max-lump threshold as a proportion, because a partial's distances are measured over its own overlap.
 
-These options replace `--min-split` and `--max-lump` in gaphack-refine. `--close-threshold` still works but is deprecated: it is rounded to mismatches at the median length and is never below `--max-lump-mismatches`. The other gapHACk tools still use fractions, and their default `--min-split` of 0.005 is about 3 mismatches on full ITS, so gaphack-refine's default is one mismatch higher.
+These options replace `--min-split` and `--max-lump` in gaphack-refine. `--close-threshold` still works but is deprecated: it is rounded to mismatches at the median length and is never below `--max-lump-mismatches`. The other gapHACk tools still use fractions. Their default `--min-split` of 0.01 is about 6 mismatches on full ITS (see [Default thresholds](#default-thresholds)). gaphack-refine's default is lower, 4, because it was tuned together with its later stages, such as the cut at 8 mismatches described below, which the other tools do not have.
 
 ##### Neighborhoods Without a Barcode Gap
 
@@ -465,7 +465,7 @@ distance_matrix = calculate_distance_matrix(sequences)
 
 # Initialize clustering with custom parameters
 clustering = GapOptimizedClustering(
-    min_split=0.005,         # 0.5% minimum distance to split clusters
+    min_split=0.01,          # 1% minimum distance to split clusters
     max_lump=0.02,           # 2% maximum distance to lump clusters
     gap_method='local',      # Use local gap (default)
     alpha=0.5,               # Moderate parsimony (0.0=no penalty, 1.0=strong penalty)
@@ -575,7 +575,7 @@ This approach is useful for:
 
 ### Algorithm Parameters
 
-- `min_split` (default: 0.005): Minimum distance to split clusters. Sequences closer than this are lumped together (assumed intraspecific).
+- `min_split` (default: 0.01): Minimum distance to split clusters. Sequences closer than this are lumped together (assumed intraspecific). See [Default thresholds](#default-thresholds) for why it is 1%.
 - `max_lump` (default: 0.02): Maximum distance to lump clusters. Sequences farther than this are kept split (assumed interspecific).
 - `gap_method` (default: 'local'): Gap calculation method - 'local' (recommended) or 'global' (for literature comparison). The global gap is computed from counts of each distinct distance, which is far faster than the local gap on inputs of several hundred sequences and gives the same result as before.
 - `alpha` (default: 0.0): Parsimony parameter for local gap method. Controls cluster count preference (0.0=maximize total gap, 1.0=mean gap per cluster).
@@ -748,7 +748,7 @@ The `target_percentile` parameter (default: 95) determines which percentile gap 
 
 **Phase 1: Fast Greedy Merging**
 1. Start with each sequence as its own cluster
-2. Merge all clusters with distances below `min_threshold` (default: 0.005 or 0.5%)
+2. Merge all clusters with distances below `min_threshold` (default: 0.01 or 1%)
 3. No gap calculation needed - assumes these are all intraspecific variation
 4. Provides rapid initial clustering of clearly related sequences
 
@@ -768,6 +768,28 @@ Between `min_threshold` and `max_threshold` (default: 0.02 or 2%):
 - **`max_lump`**: Upper limit for cluster lumping. Distances beyond this are assumed to represent interspecific divergence and clusters are kept split. Enforced via percentile linkage on the distances between the two clusters being considered, so a small fraction of pairs (above the linkage percentile) may exceed it within a merged cluster.
 
 - **`target_percentile`**: Which percentile to use for gap optimization and linkage decisions (e.g., 95 = P95 gap). Higher percentiles are more robust to outliers but may be less sensitive to true gaps.
+
+#### Default thresholds
+
+`gaphack` (full and target mode) and `gaphack-blast` default to `--min-split 0.01` and `--max-lump 0.02`. On full ITS, about 600 bp, that is 6 and 12 mismatches.
+
+Before 0.8.0 the default `--min-split` was 0.005. That value suited the earlier distance measure, which ignored every difference in homopolymer length. Since 0.8.0 a length difference in a homopolymer run shorter than 6 counts as a mismatch (`--hp-normalize-min-length`, default 6), so the same two sequences are now farther apart. Among close pairs in our ITS test data the difference is about 2 mismatches: pairs that were 3 mismatches apart now average 4.3, and pairs that were 12 apart average 16. With `--min-split` left at 0.005, the fast merge stopped too early and species were split.
+
+The new default comes from a sweep of both thresholds at the new homopolymer setting, compared with release 0.7.2:
+
+| | 0.7.2 | 0.8.0 with `--min-split 0.005` | 0.8.0 with `--min-split 0.01` |
+|---|---|---|---|
+| Full mode: well-supported supertree clades split | 127 | 224 | 75 |
+| Full mode: agreement with curated names (mean per-name F1) | 0.894 | 0.872 | 0.905 |
+| Target mode, `--target-percentile 95`: F1 against the query's curated name | 0.882 | 0.883 | 0.903 |
+| Target mode, `--target-percentile 100`: F1 against the query's curated name | 0.880 | 0.875 | 0.900 |
+
+- **Full mode** (local gap) was run on 17 groups of 161 to 438 ITS sequences, 4,795 in all, from Russulaceae, Polyporales, Mycenaceae and Cortinariaceae. Each group is a whole clade of a supertree of the same sequences, so every finer clade lies inside one group; fewer clades split is better. With 0.005 the clustering step also took 4.5 times as long as it did under the old homopolymer setting, and with 0.01 a fifth as long.
+- **Target mode** was run on 480 simulated BLAST result pages: 240 query sequences from the same four families, each with its 50 or 100 nearest sequences. With 0.005 the F1 was unchanged but the clusters were tighter (recall fell by 0.04).
+- **The range that works is wide.** Results were steady for a min-split of 5 to 8 mismatches and a max-lump of 12 or more, and 0.01 comes to 5 to 7 mismatches at median lengths of 500 to 800 bp. Higher values start to merge distinct species: the two close *Russula* species in `tests/test_data/russula_kat_oly_191.fasta` merge at 10 mismatches.
+- **Not every input gains over 0.7.2.** The alignment depends on input order, and so do these results: in two other orders the 17 groups split 78 and 84 clades. On `tests/test_data/russula_diverse_500.fasta`, agreement with the names in the headers (adjusted Rand index) for the three columns is 0.919, 0.810 and 0.899 in the file's own order, and 0.943, 0.875 and 0.953 with the records sorted by identifier.
+
+The thresholds are fractions of the median sequence length. For sequences much longer than ITS, for example with SSU or LSU flanks left on, 0.01 allows more mismatches than were tested: set `--min-split` to about 6 divided by the median length. `--hp-normalize-min-length 1 --min-split 0.005` gives the distance measure and thresholds of 0.7.x.
 
 #### Known Limitation: Low-Coverage "Bridge" Sequences
 

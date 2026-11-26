@@ -30,7 +30,7 @@ class TargetModeClustering:
     """
     
     def __init__(self, 
-                 min_split: float = 0.005,
+                 min_split: float = 0.01,
                  max_lump: float = 0.02,
                  target_percentile: int = 95,
                  show_progress: bool = True,
@@ -40,6 +40,7 @@ class TargetModeClustering:
         
         Args:
             min_split: Minimum distance to split clusters - sequences closer are lumped together
+                       (default 1%; 0.5% before 0.8.0)
             max_lump: Maximum distance to lump clusters - sequences farther are kept split
             target_percentile: Which percentile to use for gap optimization and linkage decisions
             show_progress: If True, show progress bars during clustering
