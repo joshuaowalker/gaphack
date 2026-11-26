@@ -62,13 +62,15 @@ gaphack examples/data/collybia_nuda_test.fasta \
     --max-lump 0.03 \
     -o custom_clusters
 
-# Target different percentile for gap optimization
+# Target a different percentile for gap optimization (a setting of the global gap method)
 gaphack examples/data/collybia_nuda_test.fasta \
+    --gap-method global \
     --target-percentile 90 \
     -o p90_clusters
 
 # Output as TSV for analysis
 gaphack examples/data/collybia_nuda_test.fasta \
+    --gap-method global \
     --target-percentile 90 \
     --format tsv \
     -o p90_results.tsv

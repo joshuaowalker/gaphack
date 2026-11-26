@@ -717,6 +717,10 @@ class GapOptimizedClustering:
         self.target_percentile = target_percentile
         self.show_progress = show_progress
         self.logger = logger or logging.getLogger(__name__)
+        if min_split > max_lump:
+            # Easy to do by lowering max_lump alone: the default min_split is 0.01
+            self.logger.warning(f"min_split ({min_split:g}) is above max_lump ({max_lump:g}): clusters "
+                                f"closer than min_split always merge, so max_lump has no effect")
         self.num_threads = num_threads
         self.single_process = single_process
         self.gap_method = gap_method

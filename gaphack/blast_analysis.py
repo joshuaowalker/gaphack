@@ -380,7 +380,9 @@ class BlastAnalyzer:
         if max_lump < 0:
             raise ValueError("max_lump must be non-negative")
         if min_split >= max_lump:
-            raise ValueError("min_split must be less than max_lump")
+            raise ValueError(f"min_split must be less than max_lump (got min_split {min_split:g}, "
+                             f"max_lump {max_lump:g}). The default min_split is 0.01, so give a "
+                             "smaller one together with a max_lump at or below it.")
         if not 1 <= target_percentile <= 100:
             raise ValueError("target_percentile must be between 1 and 100")
 

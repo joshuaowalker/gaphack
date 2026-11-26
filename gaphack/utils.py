@@ -746,6 +746,16 @@ def compute_msa_distance(seq1_aligned: str, seq2_aligned: str,
     return result.distance_normalized
 
 
+def spoa_failure_reasons() -> str:
+    """What may have gone wrong when run_spoa_msa returned nothing, for an error message."""
+    import shutil
+    if shutil.which('spoa') is None:
+        return ("the spoa program was not found on the PATH. Install SPOA "
+                "(for example: conda install -c bioconda spoa)")
+    return ("this could be due to: empty sequence list, extremely divergent sequences, "
+            "SPOA subprocess error, or incomplete alignment output")
+
+
 def calculate_distance_matrix(sequences: List[str],
                             show_progress: bool = True,
                             hp_normalize_min_length: int = 6) -> np.ndarray:
@@ -777,9 +787,8 @@ def calculate_distance_matrix(sequences: List[str],
 
     if aligned_sequences is None:
         raise RuntimeError(
-            f"Failed to create multiple sequence alignment for {n} sequences using SPOA. "
-            "This could be due to: extremely divergent sequences, SPOA subprocess error, "
-            "or incomplete alignment output. Please check that SPOA is installed and sequences are valid."
+            f"Failed to create multiple sequence alignment for {n} sequences using SPOA: "
+            f"{spoa_failure_reasons()}."
         )
 
     # Successfully created MSA

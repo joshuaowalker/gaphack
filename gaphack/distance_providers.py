@@ -49,7 +49,8 @@ class MSACachedDistanceProvider(DistanceProvider):
         Raises:
             MSAAlignmentError: If SPOA fails to create alignment
         """
-        from .utils import run_spoa_msa, replace_terminal_gaps, trim_alignment_by_coverage
+        from .utils import (run_spoa_msa, replace_terminal_gaps, trim_alignment_by_coverage,
+                            spoa_failure_reasons)
         import numpy as np
 
         if not sequences:
@@ -76,9 +77,8 @@ class MSACachedDistanceProvider(DistanceProvider):
         if aligned is None:
             # SPOA failed - raise exception
             raise MSAAlignmentError(
-                f"SPOA failed to create multiple sequence alignment for {self.n} sequences. "
-                "This could be due to: empty sequence list, extremely divergent sequences, "
-                "SPOA subprocess error, or incomplete alignment output."
+                f"SPOA failed to create multiple sequence alignment for {self.n} sequences: "
+                f"{spoa_failure_reasons()}."
             )
 
         # SPOA succeeded - use MSA-based scoring

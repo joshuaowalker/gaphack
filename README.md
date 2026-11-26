@@ -27,7 +27,10 @@ For datasets with 1,000+ sequences, combine fast external clustering with gap-ba
 
 ```bash
 # Step 1: Fast initial clustering with vsearch (or CD-HIT, MMseqs2, etc.)
-vsearch --cluster_fast input.fasta --id 0.97 --clusters cluster_
+# vsearch names its files cluster_0, cluster_1, ...; gaphack-refine reads *.fasta
+mkdir clusters
+vsearch --cluster_fast input.fasta --id 0.97 --clusters clusters/cluster_
+for f in clusters/cluster_*; do mv "$f" "$f.fasta"; done
 
 # Step 2: Refine cluster boundaries with gapHACk
 gaphack-refine --input-dir clusters/ \
@@ -142,7 +145,7 @@ gapHACk runs these programs, which pip does not install; they must be on your `P
 |---------|------------|
 | [SPOA](https://github.com/rvaser/spoa) | Distance calculations (multiple sequence alignment), except in `gaphack-refine` with its default `--distance affine` |
 | [BLAST+](https://blast.ncbi.nlm.nih.gov/doc/blast-help/downloadblastdata.html) (`makeblastdb`, `blastn`) | `gaphack-refine --search-method blast` |
-| [vsearch](https://github.com/torognes/vsearch) | `gaphack-refine` with its defaults, `--distance affine` and `--search-method vsearch` |
+| [vsearch](https://github.com/torognes/vsearch) | `gaphack-refine` with its defaults: the pairwise distances (`--distance affine`), the acceptance rule, the split pass and placement, the proximity graph (`--search-method vsearch`), and `--set-aside-partials`. Without vsearch, `--search-method blast --distance spoa --accept all --no-split-pass --no-placement` runs on BLAST+ and SPOA |
 
 For example, `conda install -c bioconda spoa blast vsearch`, or on Debian/Ubuntu
 `sudo apt-get install spoa ncbi-blast+ vsearch`.
@@ -181,8 +184,10 @@ The example dataset contains 91 *Collybia nuda* ITS sequences from iNaturalist w
 For larger datasets, use the two-stage workflow:
 
 ```bash
-# Stage 1: Fast initial clustering with vsearch
-vsearch --cluster_fast large_dataset.fasta --id 0.97 --clusters cluster_
+# Stage 1: Fast initial clustering with vsearch (one FASTA file per cluster)
+mkdir clusters
+vsearch --cluster_fast large_dataset.fasta --id 0.97 --clusters clusters/cluster_
+for f in clusters/cluster_*; do mv "$f" "$f.fasta"; done
 
 # Stage 2: Gap-optimized refinement
 gaphack-refine --input-dir clusters/ --output-dir refined/
@@ -258,7 +263,7 @@ gaphack-refine --input-dir clusters/ \
                --output-dir refined/
 ```
 
-**Input Format**: Directory containing one FASTA file per cluster (e.g., `cluster_001.fasta`, `cluster_002.fasta`, etc.)
+**Input Format**: Directory containing one FASTA file per cluster (e.g., `cluster_001.fasta`, `cluster_002.fasta`, etc.). Only files ending in `.fasta` or `.fa` are read, and at least two clusters are needed. A file named `unassigned.fasta` holds sequences that belong to no cluster: they take no part in refinement and are written to the output unchanged.
 
 **Output**: Timestamped directory with refined clusters and detailed summary report
 
@@ -325,19 +330,19 @@ Refinement scopes default to the global gap (`--gap-method global`), while `gaph
 
 ##### Iteration Checkpointing and Auto-Resume
 
-For long-running refinement jobs, checkpointing allows you to save progress and resume later:
+A run saves a checkpoint after every iteration by default: a folder `<timestamp>_iterNNN` in the output directory with every cluster as it stood, and a `state.json`. To continue a run that was stopped, or that reached `--max-iterations`, give the last checkpoint folder as the input:
 
 ```bash
-# Enable checkpointing (save state every iteration)
-gaphack-refine --input-dir clusters/ \
-               --output-dir refined/ \
-               --checkpoint-frequency 1
-
-# Auto-resume from saved checkpoint
-# (automatically detects state.json in input directory)
-gaphack-refine --input-dir refined/latest/ \
+# Resume from a checkpoint (state.json in the input directory is detected)
+gaphack-refine --input-dir refined/20251013_143022_iter012/ \
                --output-dir refined_continued/
+
+# Checkpoint every 5 iterations, or not at all
+gaphack-refine --input-dir clusters/ --output-dir refined/ --checkpoint-frequency 5
+gaphack-refine --input-dir clusters/ --output-dir refined/ --checkpoint-frequency 0
 ```
+
+Each checkpoint is a full copy of the clusters, and a large run can take dozens of iterations, so raise `--checkpoint-frequency` or set it to 0 where disk space matters. The final result folder (`latest`) is not a checkpoint: starting from it begins a new run on the finished clusters.
 
 Checkpoints include:
 - Current cluster assignments
@@ -377,17 +382,22 @@ gaphack-refine --input-dir clusters/ \
 
 ```
 refined/
-├── 20251013_143022/              # Timestamped results
-│   ├── cluster_00001.fasta       # Refined clusters (by size)
+├── 20251013_143055_final/              # Timestamped results
+│   ├── cluster_00001.fasta             # Refined clusters (by size)
 │   ├── cluster_00002.fasta
 │   ├── ...
-│   ├── cluster_mapping.txt       # Original → final cluster ID mapping
-│   ├── cluster_summary.tsv       # Per cluster: size, pieces, width, nearest cluster, gap
-│   ├── cluster_pieces.tsv        # Per sequence: its cluster and its piece of that cluster
-│   └── refine_summary.txt        # Detailed summary report
-├── latest -> 20251013_143022/    # Symlink to most recent
-└── state.json                     # Checkpoint state (if checkpointing enabled)
+│   ├── unassigned.fasta                # Only if the input had one; passed through unchanged
+│   ├── cluster_mapping.txt             # Original → final cluster ID mapping
+│   ├── cluster_summary.tsv             # Per cluster: size, pieces, width, nearest cluster, gap
+│   ├── cluster_pieces.tsv              # Per sequence: its cluster and its piece of that cluster
+│   └── refine_summary.txt              # Detailed summary report
+├── latest -> 20251013_143055_final/    # Symlink to most recent
+├── 20251013_143022_iter001/            # Checkpoint after iteration 1: clusters and state.json
+├── 20251013_143022_iter002/
+└── ...
 ```
+
+With `--no-timestamp` the result files are written directly into the output directory.
 
 The summary report includes:
 - Iteration statistics and convergence metrics
@@ -406,8 +416,8 @@ gaphack-analyze cluster1.fasta cluster2.fasta cluster3.fasta
 # Save results to custom directory with JSON format
 gaphack-analyze *.fasta -o analysis_results --format json
 
-# Skip plots and use TSV output
-gaphack-analyze clusters/*.fasta --no-plots --format tsv -o results.tsv
+# Skip plots and use TSV output (-o is a folder; this writes tables/analysis_report.tsv)
+gaphack-analyze clusters/*.fasta --no-plots --format tsv -o tables/
 ```
 
 **Analysis Output:**
@@ -579,7 +589,7 @@ This approach is useful for:
 - `max_lump` (default: 0.02): Maximum distance to lump clusters. Sequences farther than this are kept split (assumed interspecific).
 - `gap_method` (default: 'local'): Gap calculation method - 'local' (recommended) or 'global' (for literature comparison). The global gap is computed from counts of each distinct distance, which is far faster than the local gap on inputs of several hundred sequences and gives the same result as before.
 - `alpha` (default: 0.0): Parsimony parameter for local gap method. Controls cluster count preference (0.0=maximize total gap, 1.0=mean gap per cluster).
-- `target_percentile` (default: 95): Which percentile to use for gap optimization (only used with global gap method).
+- `target_percentile` (default: 95): Which percentile to use for gap optimization. In target mode (`--target`) it is the percentile for linkage and gap; in full clustering it is only used with the global gap method.
 
 ### Refinement Parameters (gaphack-refine)
 
@@ -587,7 +597,7 @@ This approach is useful for:
 - `max_iterations` (CLI default: 100, library default: 10): Maximum refinement iterations before stopping. A run stopped by the limit has not settled: on a 8,808-sequence test set the result at iteration 20 differed visibly from the settled one at iteration 26
 - `max_scope_size` (CLI default: 1000, library default: 300): Maximum sequences for full gapHACk refinement within a single scope
 - `split_max_size` (CLI default: 300, library default: `max_scope_size`): Largest cluster the split pass examines
-- `checkpoint_frequency` (default: 0): Checkpoint every N iterations (0=disabled)
+- `checkpoint_frequency` (CLI default: 1, library default: 0): Checkpoint every N iterations (0=disabled). Each checkpoint is a full copy of the clusters
 - `knn_neighbors` (default: 20): K for K-NN cluster proximity graph
 - `search_method` (CLI default: "vsearch", library default: "blast"): Search method for proximity graph ("blast" or "vsearch")
 - `random_seed`: ignored. Seeds are taken in a fixed order, so the same input always gives the same result (`--random-seed` is deprecated and has no effect)
@@ -788,6 +798,8 @@ The new default comes from a sweep of both thresholds at the new homopolymer set
 - **Target mode** was run on 480 simulated BLAST result pages: 240 query sequences from the same four families, each with its 50 or 100 nearest sequences. With 0.005 the F1 was unchanged but the clusters were tighter (recall fell by 0.04).
 - **The range that works is wide.** Results were steady for a min-split of 5 to 8 mismatches and a max-lump of 12 or more, and 0.01 comes to 5 to 7 mismatches at median lengths of 500 to 800 bp. Higher values start to merge distinct species: the two close *Russula* species in `tests/test_data/russula_kat_oly_191.fasta` merge at 10 mismatches.
 - **Not every input gains over 0.7.2.** The alignment depends on input order, and so do these results: in two other orders the 17 groups split 78 and 84 clades. On `tests/test_data/russula_diverse_500.fasta`, agreement with the names in the headers (adjusted Rand index) for the three columns is 0.919, 0.810 and 0.899 in the file's own order, and 0.943, 0.875 and 0.953 with the records sorted by identifier.
+
+`--min-split` must stay below `--max-lump`. A command that lowers only `--max-lump` to 0.01 or less now stops with an error, because the default `--min-split` is no longer below it: give a smaller `--min-split` as well. The library classes do not stop; they log a warning when `min_split` is above `max_lump`.
 
 The thresholds are fractions of the median sequence length. For sequences much longer than ITS, for example with SSU or LSU flanks left on, 0.01 allows more mismatches than were tested: set `--min-split` to about 6 divided by the median length. `--hp-normalize-min-length 1 --min-split 0.005` gives the distance measure and thresholds of 0.7.x.
 

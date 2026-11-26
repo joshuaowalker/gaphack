@@ -51,6 +51,10 @@ class TargetModeClustering:
         self.target_percentile = target_percentile
         self.show_progress = show_progress
         self.logger = logger or logging.getLogger(__name__)
+        if min_split > max_lump:
+            # Easy to do by lowering max_lump alone: the default min_split is 0.01
+            self.logger.warning(f"min_split ({min_split:g}) is above max_lump ({max_lump:g}): every "
+                                f"merge within max_lump is then mandatory, with no gap optimization")
         
     def cluster(self, 
                distance_provider: Union[np.ndarray, DistanceProvider], 
