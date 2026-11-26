@@ -488,9 +488,20 @@ def compute_ami_for_refinement(input_clusters: Set[str], output_clusters: Dict[s
     """
     # Collect all headers involved
     all_headers = set()
+    input_members = 0
     for cid in input_clusters:
         if cid in all_clusters:
             all_headers.update(all_clusters[cid])
+            input_members += len(all_clusters[cid])
+
+    # Input clusters that share a sequence are not a partition. They agree with the output only
+    # if the output is the same clusters; any partition of them is a change, and has to be
+    # applied to resolve the conflict. Labels cannot express the overlap: the shared sequence
+    # would take the label of whichever cluster was visited last, an arbitrary order
+    if input_members != len(all_headers):
+        before = {frozenset(all_clusters[cid]) for cid in input_clusters if cid in all_clusters}
+        after = {frozenset(headers) for headers in output_clusters.values()}
+        return 1.0 if before == after else 0.0
 
     for headers in output_clusters.values():
         all_headers.update(headers)
@@ -507,7 +518,7 @@ def compute_ami_for_refinement(input_clusters: Set[str], output_clusters: Dict[s
     output_labels = np.full(len(header_list), -1, dtype=int)
 
     # Assign input cluster labels
-    for cluster_idx, cid in enumerate(input_clusters):
+    for cluster_idx, cid in enumerate(sorted(input_clusters)):
         if cid in all_clusters:
             for header in all_clusters[cid]:
                 if header in header_to_idx:
@@ -1019,6 +1030,13 @@ def apply_full_gaphack_to_scope(scope_sequences: List[str], scope_headers: List[
 # Iterative Refinement with Neighborhood-Based Seeding
 # ============================================================================
 
+def _scope_state_signature(clusters: Dict[str, List[str]], cluster_ids) -> Tuple[frozenset, frozenset]:
+    """The state of a scope as the convergence cache keys it: its sequences and their grouping."""
+    members = [clusters[cid] for cid in cluster_ids if clusters.get(cid)]
+    return (frozenset(h for group in members for h in group),
+            frozenset(frozenset(group) for group in members))
+
+
 def execute_refinement_operations(
     current_clusters: Dict[str, List[str]],
     operations: List[Dict],
@@ -1080,14 +1098,26 @@ def execute_refinement_operations(
             else:
                 outputs[output_id] = output_headers
 
+        # The scope as the convergence cache will look it up: core and context clusters
+        scope_cluster_ids = op.get('scope_cluster_ids', input_cluster_ids)
+
+        # A result that leaves the core clusters as they are changes nothing. With context
+        # clusters in the scope, AMI can be below 1 because only the context was grouped
+        # differently, and context never moves. Applying such a result would only reissue the
+        # cluster ids, which made the loop take an unchanged neighbourhood for a changed one
+        if ({frozenset(members) for members in outputs.values()}
+                == {frozenset(next_clusters[cid]) for cid in input_cluster_ids}):
+            new_converged_scopes.add(_scope_state_signature(current_clusters, scope_cluster_ids))
+            if acceptance is not None:
+                acceptance.note_unchanged()
+            continue
+
         if independent and changed_scope_clusters.intersection(op['scope_cluster_ids']):
             logger.info(f"Skipping operation for seed {seed_id} - its neighbourhood changed in this iteration")
             continue
 
         if acceptance is not None and not acceptance.decide(next_clusters, set(input_cluster_ids), outputs):
-            core = frozenset(h for cid in input_cluster_ids for h in current_clusters[cid])
-            pattern = frozenset(frozenset(current_clusters[cid]) for cid in input_cluster_ids)
-            new_converged_scopes.add((core, pattern))
+            new_converged_scopes.add(_scope_state_signature(current_clusters, scope_cluster_ids))
             continue
 
         # Cache the POST-refinement signature
@@ -1095,6 +1125,14 @@ def execute_refinement_operations(
         # Cache semantics: "Refining these sequences produces this clustering"
         # Confirmed empirically through extensive testing
         new_converged_scopes.add(scope_signature)
+
+        # A new cluster must never take the id of a live one: it would replace it, and that
+        # cluster's sequences would vanish from the result
+        clash = sorted(oid for oid in outputs if oid in next_clusters and oid not in input_cluster_ids)
+        if clash:
+            raise RuntimeError(
+                f"Refinement issued {len(clash)} cluster id(s) already in use (for example {clash[0]}). "
+                "Stopping before any cluster is overwritten; please report this.")
 
         # Apply refinement: remove core inputs, add outputs
         for input_id in input_cluster_ids:
@@ -1172,6 +1210,7 @@ def iterative_refinement(
     # Initialize cluster ID generator if not provided
     if cluster_id_generator is None:
         cluster_id_generator = ClusterIDGenerator(stage_name="refined", refinement_count=0)
+    cluster_id_generator.reserve(all_clusters)
 
     tracking_info = ProcessingStageInfo(
         stage_name="Iterative Refinement",
@@ -1821,6 +1860,9 @@ def refine_clusters(
     from .refinement_types import ClusterIDGenerator
     if cluster_id_generator is None:
         cluster_id_generator = ClusterIDGenerator(stage_name="refined", refinement_count=0)
+    cluster_id_generator.reserve(all_clusters)
+    # For the check at the end that nothing went missing (partials set aside included)
+    input_headers = {h for members in all_clusters.values() for h in members}
 
     logger.info("=" * 80)
     logger.info("ITERATIVE CLUSTER REFINEMENT")
@@ -1994,6 +2036,14 @@ def refine_clusters(
     finally:
         if owns_store:
             store.close()
+
+    # Every sequence that came in must go out. Checked here because a loss is silent otherwise:
+    # the clusters that remain are still a valid partition of what is left
+    lost = input_headers - {h for members in final_clusters.values() for h in members}
+    if lost:
+        raise RuntimeError(
+            f"{len(lost)} of the input sequences are missing from the refined clusters "
+            f"(for example {min(lost)}). No result was written; please report this.")
 
     logger.info("=" * 80)
     logger.info(f"ITERATIVE REFINEMENT COMPLETE")
