@@ -79,8 +79,9 @@ Examples:
     parser.add_argument(
         '--min-split',
         type=float,
-        default=0.005,
-        help='Minimum distance to split clusters (sequences closer than this are lumped together, default: 0.005)'
+        default=0.01,
+        help='Minimum distance to split clusters (sequences closer than this are lumped together, '
+             'default: 0.01, about 6 mismatches on full ITS; 0.005 before 0.8.0)'
     )
     parser.add_argument(
         '--max-lump',

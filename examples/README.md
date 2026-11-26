@@ -56,11 +56,11 @@ This will create:
 Experiment with different clustering parameters:
 
 ```bash
-# More conservative clustering (larger gap required)
+# Other thresholds (the defaults are --min-split 0.01 --max-lump 0.02)
 gaphack examples/data/collybia_nuda_test.fasta \
-    --min-split 0.01 \
+    --min-split 0.005 \
     --max-lump 0.03 \
-    -o conservative_clusters
+    -o custom_clusters
 
 # Target different percentile for gap optimization
 gaphack examples/data/collybia_nuda_test.fasta \

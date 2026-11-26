@@ -138,6 +138,36 @@ candidate merges by smaller merge distance. Defaults to "auto" =
 (per scope in refinement) — validated 2026-08-21: fixes kat/oly (ARI
 0.750→0.867, label-pure), byte-identical partitions on every other labeled set.
 
+### Default Thresholds of the Core Tools
+`gaphack` (both modes), `gaphack-blast` and the classes behind them default to `min_split` 0.01
+and `max_lump` 0.02 since 0.8.0 (`min_split` was 0.005). The value is written in five places
+(`cli.py`, `blast_cli.py`, `core.py`, `target_clustering.py`, `blast_analysis.py`);
+`tests/test_default_thresholds.py` keeps them in step. The README section "Default thresholds"
+has the evidence. For development:
+
+- **The thresholds and the homopolymer setting are a pair.** 0.005 was right at hp=1; at hp=6
+  close pairs are about 2 mismatches farther apart, and 0.005 split species (17 ITS test groups,
+  local gap: 127 supertree clades split by 0.7.2, 224 at hp=6 with 0.005, 75 with 0.01). Any
+  change to alignment or scoring that moves distances needs the thresholds measured again.
+- **The working range is 5 to 8 mismatches of min_split**, with max_lump from 12 mismatches up
+  making little difference. 0.01 is 5 to 7 mismatches at median lengths of 500 to 800 bp. The
+  ceiling is real: on the kat/oly fixture the two species merge at min_split 10 mismatches with
+  SPOA distances (9 with pairwise ones). Agreement with names (ARI) on large test groups keeps
+  rising up to 10, so do not tune on ARI alone.
+- **Comparison differs by mode**: full mode fast-merges strictly below `min_split`, target
+  mode at or below it. A fraction therefore lands on different counts at nearby lengths, which
+  is why gaphack-refine uses whole mismatches. Fractions were kept here because 0.01 and a
+  count of 6 gave the same results on the test data (differences inside their intervals).
+- **gaphack-refine's min-split stays 4 mismatches**: it was tuned with its fallback cut at 8
+  and the merge of gapless clusters, which the core tools do not have.
+- **Measured, not adopted**: context-free pairwise distances (as in gaphack-refine) in full
+  mode. At the same thresholds they split fewer clades than SPOA in any of three input orders
+  (44 against 64 to 78 at 6 / 12 mismatches) and remove the dependence on input order, at
+  about 2.3 ms per pair per core (500 sequences: 287 core-seconds against 9 s for SPOA). In
+  target mode they made no difference (F1 within 0.004).
+- The kat/oly numbers in the previous section were measured at `min_split` 0.005. At 0.01 the
+  shipped defaults score 0.896 against the header names on that fixture.
+
 ### Performance Considerations
 
 #### Distance Provider Architecture

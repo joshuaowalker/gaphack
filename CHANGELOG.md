@@ -36,9 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (median 500 to 699 bp). At other lengths they scale with length, with a warning, and explicit
   counts are used as given. The `refine_clusters` library call still accepts fractions, and
   takes `thresholds` (`MismatchThresholds`) as the alternative.
-- **gaphack-refine's default fast-merge cutoff is 4 mismatches**, one above what the other
-  tools' `--min-split 0.005` means on full ITS. On ITS test sets of 334 to 21,839 sequences, 4
-  cut fewer supertree clades and agreed better with curated names than 3, or tied.
+- **gaphack-refine's default fast-merge cutoff is 4 mismatches**, one above what
+  `--min-split 0.005`, the other tools' default before this release, means on full ITS. On ITS
+  test sets of 334 to 21,839 sequences, 4 cut fewer supertree clades and agreed better with
+  curated names than 3, or tied.
 - **gaphack-refine's default placement margin is 4 mismatches**: a singleton joins its nearest
   cluster only if that cluster is at least 4 mismatches closer than the runner-up. On ITS test
   sets of 8,808 and 21,839 sequences, this cut fewer supertree clades than a margin of 3 with
@@ -168,7 +169,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   length 5). This is the substantive behavior change of this release for
   divergence-boundary cases: on the Russula katarinae/olympiana pair, hp=1
   leaves 2,209 cross-species pairs within 0.005 distance, hp=6 leaves zero.
-  Use `--hp-normalize-min-length 1` for the old behavior.
+  Use `--hp-normalize-min-length 1` for the old behavior, together with
+  `--min-split 0.005` (next entry).
+- **`--min-split` default changed from 0.005 to 0.01** in `gaphack` (full and
+  target mode) and `gaphack-blast`, and in the `GapOptimizedClustering`,
+  `TargetModeClustering` and `BlastAnalyzer` library defaults. `--max-lump`
+  stays 0.02. gaphack-refine sets its own thresholds and is not affected.
+  The old value belonged to the old homopolymer setting: with short-run length
+  differences counted, close ITS sequences are about 2 mismatches farther apart
+  (pairs that were 3 apart now average 4.3), so at 0.005 the fast merge stopped
+  too early. Measured against 0.7.2 on 17 groups of 161 to 438 ITS sequences
+  from four families, full mode with the local gap: 0.7.2 split 127
+  well-supported supertree clades; this release split 224 with 0.005, where
+  clustering took 4.5 times as long as under the old homopolymer setting, and
+  75 with 0.01 (78 and 84 in two other input orders). Mean per-name F1 against
+  curated names was 0.894, 0.872 and 0.905. In target mode, on 480 simulated
+  BLAST result pages, F1 of the query's cluster against the query's curated
+  name was 0.882, 0.883 and 0.903 with `--target-percentile 95`, and 0.880,
+  0.875 and 0.900 with 100. Not every input gains over 0.7.2: on a
+  500-sequence Russula test file, agreement with the names in the headers was
+  0.919, 0.810 and 0.899 in the file's own order and 0.943, 0.875 and 0.953 in
+  another. Results were steady for a min-split of 5 to 8 mismatches, and 0.01
+  is 5 to 7 at median lengths of 500 to 800 bp; for much longer sequences set
+  `--min-split` to about 6 divided by the median length. See "Default
+  thresholds" in the README.
 - **SPOA MSA scoring switched from linear gap penalties to SPOA defaults**
   (convex).
   Benchmarking showed identical partitions on every labeled test set and 2-4x

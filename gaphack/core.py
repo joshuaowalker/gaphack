@@ -668,7 +668,7 @@ class GapOptimizedClustering:
     """
     
     def __init__(self,
-                 min_split: float = 0.005,
+                 min_split: float = 0.01,
                  max_lump: float = 0.02,
                  target_percentile: int = 95,
                  show_progress: bool = True,
@@ -682,7 +682,8 @@ class GapOptimizedClustering:
         Initialize the gap-optimized clustering algorithm.
 
         Args:
-            min_split: Minimum distance to split clusters - sequences closer are lumped together (default 0.5%)
+            min_split: Minimum distance to split clusters - sequences closer are lumped together (default 1%;
+                       0.5% before 0.8.0, see "Default thresholds" in the README)
             max_lump: Maximum distance to lump clusters - sequences farther are kept split (default 2%)
             target_percentile: Which percentile to use for gap optimization and linkage decisions (default 95)
                               Only used when gap_method='global'

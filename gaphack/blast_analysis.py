@@ -350,7 +350,7 @@ class BlastAnalyzer:
     """
 
     def __init__(self,
-                 min_split: float = 0.005,
+                 min_split: float = 0.01,
                  max_lump: float = 0.02,
                  target_percentile: int = 100,
                  show_progress: bool = True,
@@ -360,7 +360,8 @@ class BlastAnalyzer:
         Initialize the BLAST analyzer.
 
         Args:
-            min_split: Minimum distance to split clusters (sequences closer are lumped)
+            min_split: Minimum distance to split clusters (sequences closer are lumped;
+                default 0.01, was 0.005 before 0.8.0)
             max_lump: Maximum distance to lump clusters (sequences farther are split)
             target_percentile: Percentile for linkage and gap optimization
                 (default: 100 for complete linkage)

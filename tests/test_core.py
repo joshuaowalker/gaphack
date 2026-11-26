@@ -14,7 +14,7 @@ class TestGapOptimizedClustering:
     def test_initialization(self):
         """Test that the clustering object initializes correctly."""
         clustering = GapOptimizedClustering()
-        assert clustering.min_split == 0.005
+        assert clustering.min_split == 0.01
         assert clustering.max_lump == 0.02
         assert clustering.target_percentile == 95
     
