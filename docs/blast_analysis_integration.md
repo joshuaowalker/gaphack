@@ -338,7 +338,9 @@ different counts at nearby lengths: 0.01 is 5 mismatches at 582 bp and 6 at 600.
 shorter than 6 counts as a mismatch, which puts close sequences about 2 mismatches farther
 apart on ITS. On 480 simulated result pages (240 queries with their 50 or 100 nearest
 sequences), F1 of the query's cluster against the query's curated name was 0.882 in 0.7.2 at
-`target_percentile=95` and 0.899 in 0.8.0 at its defaults. The README's "Default
+`target_percentile=95` and 0.899 in 0.8.0 at its defaults. Those are the pages the defaults
+were chosen on. On 240 pages from two families held out from that choice the two were level:
+0.882 and 0.887 (0.888 for 0.7.2 at `target_percentile=100`). The README's "Default
 thresholds" section has the details.
 
 To keep the 0.7.x alignment, distances, thresholds and linkage, pass
@@ -363,7 +365,8 @@ On 480 simulated result pages, one core:
 | 100 hits | 3.5 s at the median, 10 s for 19 pages in 20, 14 s at most | 0.3 s, 0.6 s at most |
 
 The clusters are about the same. At the default `target_percentile=95`, F1 against the query's
-curated name was 0.899 with either, and the two gave the same cluster on 409 of the 480 pages;
+curated name was 0.899 with either (0.887 with either on 240 held-out pages), and the two gave
+the same cluster on 409 of the 480 pages;
 at 100 it was 0.906 against 0.902. So where response time matters more than agreement with the other tools,
 `distance_method="spoa"` (`--distance spoa`) is a reasonable choice. It needs SPOA installed,
 and its distances depend on the order of the hits.

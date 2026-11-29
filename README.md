@@ -638,8 +638,8 @@ What this means for each command:
 
 | Command | Clusters, pairwise against SPOA | Time, pairwise against SPOA |
 |---|---|---|
-| `gaphack` | Fewer well-supported clades split (42 against 71), better agreement with curated names (per-name F1 0.928 against 0.905) | 500 sequences on 18 cores: 50 s against 32 s (26 s against 9 s with `--gap-method global`) |
-| `gaphack --target`, `gaphack-blast` | Equal at the default `--target-percentile 95` (F1 0.899 both); level at 100 too (0.906 against 0.902) | A page of 50 hits: 1.5 s against 0.1 s. 100 hits: 3.5 s, up to 14 s, against 0.3 s |
+| `gaphack` | Fewer well-supported clades split (42 against 71; 39 against 55 on two held-out families). Agreement with curated names is better on the first (per-name F1 0.928 against 0.905) and level on the second (0.814 against 0.818) | 500 sequences on 18 cores: 50 s against 32 s (26 s against 9 s with `--gap-method global`) |
+| `gaphack --target`, `gaphack-blast` | Equal at the default `--target-percentile 95` (F1 0.899 both; 0.887 both on pages from two held-out families); level at 100 too (0.906 against 0.902) | A page of 50 hits: 1.5 s against 0.1 s. 100 hits: 3.5 s, up to 14 s, against 0.3 s |
 | `gaphack-analyze` | The distances of the clusters it reports on, if they were made with the defaults | The same 500 sequences in 37 clusters: 32 s against 10 s |
 | `gaphack-refine` | See [Context-free Distances](#context-free-distances) | Only the pairs it needs are aligned, and `--distance-cache` keeps them |
 
@@ -905,7 +905,7 @@ Releases before 0.8.0 took fractions of the median length instead (`--min-split 
 
 In 0.7.x the default `--min-split` was 0.005, about 3 mismatches. That value suited the earlier distance measure, which ignored every difference in homopolymer length. Since 0.8.0 a length difference in a homopolymer run shorter than 6 counts as a mismatch (`--hp-normalize-min-length`, default 6), so the same two sequences are now farther apart. Among close pairs in our ITS test data the difference is about 2 mismatches: pairs that were 3 mismatches apart now average 4.3, and pairs that were 12 apart average 16. With `--min-split` left at 0.005, the fast merge stopped too early and species were split.
 
-The new default comes from a sweep of both thresholds at the new homopolymer setting, compared with release 0.7.2. The last two columns are 0.8.0 at its default thresholds, with the two ways of aligning (see [How Pairs Are Aligned](#how-pairs-are-aligned)):
+The new default comes from a sweep of both thresholds at the new homopolymer setting, compared with release 0.7.2. The last two columns are 0.8.0 at its default thresholds, with the two ways of aligning (see [How Pairs Are Aligned](#how-pairs-are-aligned)). This first table is from the data the thresholds were chosen on; a held-out check follows it:
 
 | | 0.7.2 | 0.8.0 with `--distance spoa` | 0.8.0 (default) |
 |---|---|---|---|
@@ -918,7 +918,22 @@ The new default comes from a sweep of both thresholds at the new homopolymer set
 - **Target mode** was run on 480 simulated BLAST result pages: 240 query sequences from the same four families, each with its 50 or 100 nearest sequences. With 0.005 the F1 was unchanged but the clusters were tighter (recall fell by 0.04).
 - **The range that works is wide.** Results were steady for a min-split of 5 to 8 mismatches and a max-lump of 12 or more. Higher values start to merge distinct species: the two close *Russula* species in `tests/test_data/russula_kat_oly_191.fasta` merge at 9 mismatches (at 10 with SPOA distances).
 - **Input order.** With SPOA distances the alignment depends on input order, and so do the results: three orders of the 17 groups split between 64 and 78 clades. With the default, three orders split 42, 44 and 41. On `tests/test_data/russula_diverse_500.fasta`, with the records sorted by identifier, agreement with the names in the headers (adjusted Rand index) is 0.943, 0.941 and 0.971 for the three columns.
-- **The thresholds were chosen on these same groups and pages.** None of this is a held-out check.
+- **The thresholds were chosen on these same groups and pages**, so the table above is not a held-out check.
+
+A held-out check was made afterwards, once, on two families that took no part in any of these choices: Hymenogastraceae and Pezizales. The groups and pages were picked by the same rules: 7 groups of 240 to 427 sequences (2,230 in all) and 240 pages.
+
+| Two held-out families | 0.7.2 | 0.8.0 with `--distance spoa` | 0.8.0 (default) |
+|---|---|---|---|
+| Full mode: well-supported supertree clades split | 58 | 55 | 39 |
+| Full mode: agreement with curated names (mean per-name F1) | 0.835 | 0.818 | 0.814 |
+| Target mode, `--target-percentile 95` (the default): F1 against the query's curated name | 0.882 | 0.887 | 0.887 |
+
+It repeats the gain over 0.7.2 only in part:
+
+- **Fewer clades are split, but less surely.** The difference from 0.7.2 is 19 clades, and its 95% interval runs from 41 fewer to none.
+- **Agreement with names is not better.** Mean per-name F1 is 0.022 lower than for 0.7.2, a difference inside its interval (-0.049 to +0.005). Counting only published names, without provisional ones, it is 0.043 lower (0.816 against 0.859), which is outside its interval.
+- **The two families differ.** In Pezizales the default split 10 clades against 21, with the same agreement with names (0.856 against 0.849). In Hymenogastraceae it split 29 against 37, a difference inside its interval, and agreed less well with names (0.791 against 0.828): it merges some close species that 0.7.2 kept apart, for example in *Psilocybe* and *Deconica*. Across both families, the 17 names that lost 0.1 or more of F1 this way lie a median of 4 to 8 mismatches from the names they were merged with.
+- **Target mode is level with 0.7.2**, not ahead of it. At `--target-percentile 100`, the default of `gaphack-blast` in 0.7.2, release 0.7.2 scored 0.888.
 
 Min-split must stay below max-lump: a run whose thresholds contradict each other stops before anything is aligned. The library classes do not stop; they log a warning when `min_split` is above `max_lump`.
 
