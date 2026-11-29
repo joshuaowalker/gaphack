@@ -396,8 +396,8 @@ missing program are skipped or fail, depending on the test).
 - `performance`, `memory`, `scalability`: declared, no test carries them
 
 The modules that used them (`test_phase4_integration.py`, `test_phase4_quality.py`) were removed
-in October 2025 together with gaphack-decompose; `tests/PHASE4_SUMMARY.md` and
-`tests/BASELINE_UPDATE.md` describe that earlier suite and are kept as history.
+in October 2025 together with gaphack-decompose. The two documents that described that suite
+(`tests/PHASE4_SUMMARY.md`, `tests/BASELINE_UPDATE.md`) were removed in 0.8.0; git history has them.
 
 ### Real Biological Validation
 **Russula Dataset**: 1,429 fungal ITS sequences with 143 ground truth groups
