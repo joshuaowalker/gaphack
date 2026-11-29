@@ -772,7 +772,8 @@ PAIRS_WORTH_A_POOL = 300
 
 
 def _pairwise_distance_matrix(sequences: List[str], show_progress: bool,
-                              hp_normalize_min_length: int, num_threads: Optional[int]) -> np.ndarray:
+                              hp_normalize_min_length: int, num_threads: Optional[int],
+                              normalization_length: Optional[int] = None) -> np.ndarray:
     """All context-free pairwise distances of the sequences (see refine_distances)."""
     from .refine_distances import PairwiseDistanceStore
 
@@ -785,7 +786,8 @@ def _pairwise_distance_matrix(sequences: List[str], show_progress: bool,
     total = len(rows)
     in_process = num_threads == 0 or total < PAIRS_WORTH_A_POOL
     store = PairwiseDistanceStore([str(i) for i in range(n)], sequences, hp_normalize_min_length,
-                                  workers=num_threads or None, in_process=in_process)
+                                  workers=num_threads or None, in_process=in_process,
+                                  length=normalization_length)
     where = "in this process" if in_process else f"on {store.workers} worker processes"
     logging.info(f"Aligning every pair of {n} sequences ({store.n_rows} distinct) {where}; "
                  f"normalization length (median): {store.length}bp")
@@ -815,7 +817,8 @@ def calculate_distance_matrix(sequences: List[str],
                             show_progress: bool = True,
                             hp_normalize_min_length: int = 6,
                             distance_method: str = "affine",
-                            num_threads: Optional[int] = 0) -> np.ndarray:
+                            num_threads: Optional[int] = 0,
+                            normalization_length: Optional[int] = None) -> np.ndarray:
     """
     Calculate the pairwise distance matrix for sequences.
 
@@ -839,6 +842,8 @@ def calculate_distance_matrix(sequences: List[str],
         num_threads: Worker processes for the pairwise alignments. 0 (default) aligns in
             this process; None uses every core; N uses N. Worker processes need the calling
             script to have a ``__main__`` guard (macOS and Windows). Ignored for "spoa".
+        normalization_length: Divide the mismatches by this instead of the median length of
+            ``sequences``, to put a subset's distances on the scale of the whole set
 
     Returns:
         Numpy array of pairwise distances (n x n)
@@ -848,7 +853,8 @@ def calculate_distance_matrix(sequences: List[str],
         RuntimeError: If SPOA fails to create multiple sequence alignment
     """
     if check_distance_method(distance_method) == "affine":
-        return _pairwise_distance_matrix(sequences, show_progress, hp_normalize_min_length, num_threads)
+        return _pairwise_distance_matrix(sequences, show_progress, hp_normalize_min_length, num_threads,
+                                         normalization_length)
 
     n = len(sequences)
     distance_matrix = np.zeros((n, n))
@@ -874,9 +880,10 @@ def calculate_distance_matrix(sequences: List[str],
 
     # Compute median sequence length for distance normalization
     sequence_lengths = [len(seq) for seq in sequences]
-    normalization_length = int(np.median(sequence_lengths))
+    if normalization_length is None:
+        normalization_length = int(np.median(sequence_lengths))
     logging.info(
-        f"MSA normalization length (median): {normalization_length}bp "
+        f"MSA normalization length: {normalization_length}bp "
         f"(range: {min(sequence_lengths)}-{max(sequence_lengths)}bp)"
     )
 

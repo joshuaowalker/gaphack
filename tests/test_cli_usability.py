@@ -15,8 +15,8 @@ import pytest
 from Bio import SeqIO
 
 from gaphack import utils
-from gaphack.analyze import (calculate_inter_cluster_distances, calculate_intra_cluster_distances,
-                             format_analysis_report)
+from gaphack.analyze import (calculate_cluster_distances, calculate_inter_cluster_distances,
+                             calculate_intra_cluster_distances, format_analysis_report)
 from gaphack.analyze_cli import analyze_single_cluster, main as analyze_main
 from gaphack.blast_analysis import BlastAnalyzer
 from gaphack.blast_cli import main as blast_main
@@ -370,3 +370,60 @@ class TestAnalyzeOptions:
         assert "Left out by orientation" not in format_analysis_report([cluster], totals, {})
         assert "Left out by orientation" not in format_analysis_report([dict(cluster, n_discarded=0)], totals, {})
         assert "  Left out by orientation: 3" in format_analysis_report([dict(cluster, n_discarded=3)], totals, {})
+
+
+class TestAnalyzeOneScale:
+    """Every distance of a report is divided by one length, the median of all the sequences.
+
+    Each cluster used to be divided by its own median and the distances between clusters by
+    the median of all, and the gap subtracted one from the other.
+    """
+    # A cluster of short sequences and one of sequences twice as long, unrelated to the first
+    SHORT = [_LEFT + "AAA" + _RIGHT, _LEFT + "AAAA" + _RIGHT, _LEFT + "AATA" + _RIGHT]
+    LONG = [("GATTACACCGGTTAACC" * 8) + tail for tail in ("ACGT", "ACGA", "AGGA")]
+
+    @pytest.mark.parametrize("method", ["affine", "spoa"])
+    def test_within_cluster_distances_use_the_length_of_the_whole_set(self, method):
+        within, between, length = calculate_cluster_distances([self.SHORT, self.LONG], distance_method=method)
+        assert length == int(np.median([len(s) for s in self.SHORT + self.LONG]))
+        assert len(within) == 2 and len(within[0]) == 3 and len(within[1]) == 3 and len(between) == 9
+        for sequences, on_one_scale in zip((self.SHORT, self.LONG), within):
+            own_length = int(np.median([len(s) for s in sequences]))
+            assert own_length != length
+            alone = calculate_intra_cluster_distances(sequences, distance_method=method)
+            # the same mismatches, divided by the length of all instead of the cluster's own
+            assert np.allclose(on_one_scale * length, alone * own_length, rtol=0, atol=1e-9)
+            assert not np.allclose(on_one_scale, alone)
+
+    def test_the_default_aligns_each_pair_once_and_slices(self):
+        sequences = self.SHORT + self.LONG
+        within, between, _ = calculate_cluster_distances([self.SHORT, self.LONG])
+        matrix = utils.calculate_distance_matrix(sequences, show_progress=False)
+        assert within[0].tolist() == [matrix[0, 1], matrix[0, 2], matrix[1, 2]]
+        assert within[1].tolist() == [matrix[3, 4], matrix[3, 5], matrix[4, 5]]
+        assert np.array_equal(between, matrix[:3, 3:].ravel(), equal_nan=True)
+
+    def test_empty_and_single_clusters(self):
+        within, between, length = calculate_cluster_distances([[], [self.SHORT[0]], self.SHORT[:2]])
+        assert [len(w) for w in within] == [0, 0, 1] and len(between) == 2 and length > 0
+        assert calculate_cluster_distances([]) == ([], pytest.approx(np.array([])), 0)
+
+    def test_a_length_can_be_given_to_the_matrix(self):
+        own = utils.calculate_distance_matrix(self.SHORT, show_progress=False)
+        other = utils.calculate_distance_matrix(self.SHORT, show_progress=False, normalization_length=100)
+        length = int(np.median([len(s) for s in self.SHORT]))
+        assert np.allclose(own * length, other * 100, rtol=0, atol=1e-9) and not np.allclose(own, other)
+
+    def test_the_report_says_which_length(self, tmp_path):
+        (tmp_path / "short.fasta").write_text("".join(f">s{i}\n{s}\n" for i, s in enumerate(self.SHORT)))
+        (tmp_path / "long.fasta").write_text("".join(f">l{i}\n{s}\n" for i, s in enumerate(self.LONG)))
+        length = int(np.median([len(s) for s in self.SHORT + self.LONG]))
+        for format_name in ("json", "text"):
+            assert _run(analyze_main, "gaphack-analyze", tmp_path / "long.fasta", tmp_path / "short.fasta",
+                        "--no-plots", "--format", format_name, "-o", tmp_path / format_name) == 0
+        report = json.loads((tmp_path / "json" / "analysis_report.json").read_text())
+        assert report["global_statistics"]["normalization_length"] == length
+        assert f"mismatches divided by {length} bp" in (tmp_path / "text" / "analysis_report.txt").read_text()
+        # the widest pair of the short cluster: 1 mismatch (AAA v AATA is a mismatch and a gap: 2)
+        short = next(c for c in report["individual_clusters"] if c["filename"] == "short.fasta")
+        assert short["percentiles"]["P100"] == pytest.approx(round(short["percentiles"]["P100"] * length) / length)

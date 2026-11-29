@@ -328,16 +328,18 @@ class PairwiseDistanceStore:
 
     def __init__(self, headers: Sequence[str], sequences: Sequence[str],
                  hp_normalize_min_length: int = 6, workers: Optional[int] = None,
-                 in_process: bool = False):
+                 in_process: bool = False, length: Optional[int] = None):
         """``in_process``: align in this process, without a worker pool. For callers that must
-        not start processes (a library call, a web request); slower by the number of cores."""
+        not start processes (a library call, a web request); slower by the number of cores.
+        ``length``: divide mismatches by this instead of the median length of the sequences,
+        for a set whose distances must be on the scale of a larger one."""
         self.headers = list(headers)
         self.index: Dict[str, int] = {h: i for i, h in enumerate(self.headers)}
         if len(self.index) != len(self.headers):
             raise ValueError("Headers must be unique")
         upper = [s.upper() for s in sequences]
         self.n = len(upper)
-        self.length = int(np.median([len(s) for s in upper]))
+        self.length = int(np.median([len(s) for s in upper])) if length is None else length
         self.hp_normalize_min_length = hp_normalize_min_length
         self.rows: List[str] = sorted(set(upper))
         self.n_rows = len(self.rows)

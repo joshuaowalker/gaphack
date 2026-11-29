@@ -182,6 +182,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reported as 0.0), gaphack now logs an explicit "no multi-cluster partition
   achieved a positive gap" verdict instead of reporting it silently.
 
+#### `gaphack-analyze`
+- **Every distance of a report is on one scale.** A pair's mismatches are divided by the
+  median length of all the sequences analyzed, which the report now states
+  (`normalization_length`). Before, the distances within a cluster were divided by that
+  cluster's median length and the distances between clusters by the median of all, and the
+  barcode gap subtracted one from the other. On 37 clusters of a 500-sequence test file the
+  within-cluster percentiles of 34 moved slightly (the pooled 95th percentile from 0.00884 to
+  0.00877); the distances between clusters did not change. Each pair is also aligned once
+  now, not once in its cluster and again among all (28 s for that file where it took 32).
+  In the library, `calculate_cluster_distances` does this, and `calculate_distance_matrix`
+  takes a `normalization_length`.
+
 #### `gaphack-refine`
 - **gaphack-refine uses context-free distances by default** (`--distance affine`): affine
   pairwise alignments, computed on demand and kept in a sparse cache (`--distance-cache`),

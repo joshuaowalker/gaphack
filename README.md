@@ -453,7 +453,9 @@ gaphack-analyze clusters/*.fasta --no-plots --format tsv -o tables/
 gaphack-analyze clusters/*.fasta --organism F --hp-normalize-min-length 1 --distance spoa
 ```
 
-`--organism`, `--hp-normalize-min-length` and `--distance` work as in the other commands (see [Strand Orientation](#strand-orientation), [Homopolymer Run Length](#homopolymer-run-length) and [How Pairs Are Aligned](#how-pairs-are-aligned)). Analyze clusters with the settings they were made with. Every pair of sequences is aligned, within clusters and between them, on all cores unless `-t` says otherwise: allow for about 2.3 ms per pair per core. The JSON report records both settings, and how many sequences of each cluster orientation left out.
+`--organism`, `--hp-normalize-min-length` and `--distance` work as in the other commands (see [Strand Orientation](#strand-orientation), [Homopolymer Run Length](#homopolymer-run-length) and [How Pairs Are Aligned](#how-pairs-are-aligned)). Analyze clusters with the settings they were made with. Every pair of sequences is aligned once, within clusters and between them, on all cores unless `-t` says otherwise: allow for about 2.3 ms per pair per core.
+
+Every distance in the report is a pair's mismatches divided by one length, the median length of all the sequences analyzed, which the report states. Distances within a cluster and distances between clusters are therefore on one scale, and the barcode gap is their plain difference. Before 0.8.0 each cluster was divided by its own median length. The JSON report records both settings, and how many sequences of each cluster orientation left out.
 
 **Analysis Output:**
 - **Individual cluster histograms**: Distance distributions within each cluster

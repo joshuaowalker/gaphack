@@ -16,9 +16,14 @@ from .utils import load_sequences_from_fasta, calculate_distance_matrix
 def calculate_intra_cluster_distances(sequences: List[str],
                                       hp_normalize_min_length: int = 6,
                                       distance_method: str = "affine",
-                                      num_threads: Optional[int] = 0) -> np.ndarray:
+                                      num_threads: Optional[int] = 0,
+                                      normalization_length: Optional[int] = None) -> np.ndarray:
     """
     Calculate all pairwise distances within a cluster.
+
+    The mismatches of a pair are divided by ``normalization_length``, or by the median length
+    of this cluster when none is given. To compare clusters, give every one of them the same
+    length, or use ``calculate_cluster_distances``.
 
     Args:
         sequences: List of DNA sequences
@@ -37,7 +42,8 @@ def calculate_intra_cluster_distances(sequences: List[str],
     distance_matrix = calculate_distance_matrix(sequences,
                                                 hp_normalize_min_length=hp_normalize_min_length,
                                                 distance_method=distance_method,
-                                                num_threads=num_threads)
+                                                num_threads=num_threads,
+                                                normalization_length=normalization_length)
     
     # Extract upper triangle (excluding diagonal)
     n = len(sequences)
@@ -97,6 +103,61 @@ def calculate_inter_cluster_distances(cluster_sequences: List[List[str]],
                 inter_distances.append(distance_matrix[i, j])
     
     return np.array(inter_distances)
+
+
+def calculate_cluster_distances(cluster_sequences: List[List[str]],
+                                hp_normalize_min_length: int = 6,
+                                distance_method: str = "affine",
+                                num_threads: Optional[int] = 0
+                                ) -> Tuple[List[np.ndarray], np.ndarray, int]:
+    """
+    The distances within each cluster and the distances between clusters, on one scale.
+
+    Every distance is a pair's adjusted mismatches divided by the same length: the median
+    length of all the sequences given. A gap between what lies within clusters and what lies
+    between them can then be read off directly, which it could not when each cluster was
+    divided by its own median.
+
+    With "affine" every pair is aligned once. With "spoa" each cluster is aligned on its own
+    for its within-cluster distances and all sequences together for the rest, as before.
+
+    Args:
+        cluster_sequences: List of sequence lists, one per cluster
+        hp_normalize_min_length: Shortest homopolymer run whose length differences are ignored
+        distance_method: "affine" (every pair aligned on its own, the default) or "spoa"
+        num_threads: Worker processes for the pairwise alignments (0: this process)
+
+    Returns:
+        (within-cluster distances, one array per cluster; between-cluster distances; the length)
+    """
+    all_sequences = [sequence for sequences in cluster_sequences for sequence in sequences]
+    n = len(all_sequences)
+    if n == 0:
+        return [np.array([]) for _ in cluster_sequences], np.array([]), 0
+    length = int(np.median([len(sequence) for sequence in all_sequences]))
+    sizes = [len(sequences) for sequences in cluster_sequences]
+    membership = np.repeat(np.arange(len(sizes)), sizes)
+    rows, columns = np.triu_indices(n, k=1)
+    between = membership[rows] != membership[columns]
+
+    if distance_method == "affine":
+        matrix = calculate_distance_matrix(all_sequences, hp_normalize_min_length=hp_normalize_min_length,
+                                           distance_method="affine", num_threads=num_threads)
+        within, start = [], 0
+        for size in sizes:
+            block = matrix[start:start + size, start:start + size]
+            within.append(block[np.triu_indices(size, k=1)])
+            start += size
+        return within, matrix[rows, columns][between], length
+
+    within = [calculate_intra_cluster_distances(sequences, hp_normalize_min_length, distance_method,
+                                                num_threads, normalization_length=length)
+              for sequences in cluster_sequences]
+    if not between.any():
+        return within, np.array([]), length
+    matrix = calculate_distance_matrix(all_sequences, hp_normalize_min_length=hp_normalize_min_length,
+                                       distance_method=distance_method, num_threads=num_threads)
+    return within, matrix[rows, columns][between], length
 
 
 def calculate_percentiles(distances: np.ndarray,
@@ -343,6 +404,9 @@ def format_analysis_report(cluster_stats: List[Dict],
     lines.append("GLOBAL ANALYSIS")
     lines.append("-" * 40)
     lines.append(f"Total clusters analyzed: {len(cluster_stats)}")
+    if global_stats.get('normalization_length'):
+        lines.append(f"Distances: mismatches divided by {global_stats['normalization_length']:,} bp, "
+                     f"the median length of all sequences")
     lines.append(f"Total sequences: {global_stats.get('total_sequences', 0):,}")
     lines.append(f"Total intra-cluster distances: {global_stats.get('n_intra', 0):,}")
     lines.append(f"Total inter-cluster distances: {global_stats.get('n_inter', 0):,}")
