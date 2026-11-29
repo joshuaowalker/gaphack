@@ -211,6 +211,79 @@ class TestPairwiseDistanceStore:
             with np.load(path) as saved:
                 assert str(saved["scorer"]) == refine_distances.scorer_versions()
 
+    def test_near_search_versions_names_both_programs(self, monkeypatch):
+        from gaphack import refine_distances
+        monkeypatch.setattr(refine_distances, "_vsearch_version", lambda: "2.30.0")
+        versions = refine_distances.near_search_versions()
+        assert versions.startswith("vsearch 2.30.0, edlib ") and "unknown" not in versions
+
+    def test_vsearch_version_is_read_from_what_vsearch_prints(self, monkeypatch):
+        from gaphack import refine_distances
+
+        class Printed:
+            stdout = ""
+            stderr = "vsearch v2.27.1_linux_x86_64, 15.6GB RAM, 4 cores\nhttps://github.com/torognes/vsearch\n"
+
+        monkeypatch.setattr(refine_distances.subprocess, "run", lambda *a, **k: Printed())
+        assert refine_distances._vsearch_version() == "2.27.1"
+
+        def not_installed(*args, **kwargs):
+            raise FileNotFoundError("vsearch")
+
+        monkeypatch.setattr(refine_distances.subprocess, "run", not_installed)
+        assert refine_distances._vsearch_version() == "unknown"
+        assert refine_distances.near_search_versions().startswith("vsearch unknown, edlib ")
+
+    @pytest.mark.skipif(shutil.which("vsearch") is None, reason="vsearch not installed")
+    def test_near_lists_from_another_vsearch_or_edlib_are_built_again(self, tmp_path, monkeypatch, caplog):
+        """vsearch proposes the pairs and edlib filters them: the lists belong to their versions.
+        The distances do not, so they are kept."""
+        from gaphack import refine_distances
+        from gaphack.refine_distances import build_distance_store
+        seqs = [BASE, mutated(30), mutated(60)]
+        headers = ["a", "b", "c"]
+        store = build_distance_store(headers, seqs, radius=0.025, cache_directory=tmp_path, workers=1)
+        try:
+            path = store.cache_path(tmp_path)
+            expected = [sorted(store.near[i].tolist()) for i in range(3)]
+        finally:
+            store.close()
+        with np.load(path) as saved:
+            fields = {name: saved[name] for name in saved.files}
+        assert str(fields["near_tools"]) == refine_distances.near_search_versions()
+
+        other = dict(fields, near_tools="vsearch 1.0.0, edlib 1.0.0")
+        unrecorded = {name: value for name, value in fields.items() if name != "near_tools"}
+        for contents, named in ((other, "vsearch 1.0.0"), (unrecorded, "unrecorded versions")):
+            np.savez(path, **contents)
+            caplog.clear()
+            direct = PairwiseDistanceStore(headers, seqs, workers=1)
+            try:
+                with caplog.at_level("INFO", logger="gaphack.refine_distances"):
+                    assert direct.load(tmp_path, radius=0.025)
+                assert direct.near is None and named in caplog.text
+            finally:
+                direct.close()
+            again = build_distance_store(headers, seqs, radius=0.025, cache_directory=tmp_path, workers=1)
+            try:
+                assert again.computed == 0              # every distance came from the file
+                assert [sorted(again.near[i].tolist()) for i in range(3)] == expected
+            finally:
+                again.close()
+            with np.load(path) as saved:                # and the file now names this vsearch
+                assert str(saved["near_tools"]) == refine_distances.near_search_versions()
+
+        # The same versions: the saved lists are used, and vsearch is not run
+        def no_search(*args, **kwargs):
+            raise AssertionError("the near search ran although the saved lists were current")
+
+        monkeypatch.setattr(PairwiseDistanceStore, "build_near", no_search)
+        reused = build_distance_store(headers, seqs, radius=0.025, cache_directory=tmp_path, workers=1)
+        try:
+            assert [sorted(reused.near[i].tolist()) for i in range(3)] == expected
+        finally:
+            reused.close()
+
     def test_alignment_workers_keep_no_pair_cache(self, monkeypatch):
         from gaphack import refine_distances
         from gaphack.utils import pair_score_cache
