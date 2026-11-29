@@ -73,7 +73,7 @@ class TestNothingGoesMissing:
         with pytest.raises(RuntimeError, match="1 of the input sequences are missing"):
             cr.refine_clusters({"A": ["a1", "a2"], "B": ["b1"]},
                                ["ACGTACGTAC", "ACGTACGTAA", "TTGGTTGGTT"], ["a1", "a2", "b1"],
-                               0.005, 0.02, 95, config=cr.RefinementConfig())
+                               0.005, 0.02, 95, config=cr.RefinementConfig.previous_algorithm())
 
 
 class TestSharedSequences:

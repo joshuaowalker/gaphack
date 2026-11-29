@@ -244,7 +244,8 @@ class VsearchNeighborhoodFinder(NeighborhoodFinder):
         vsearch_identity = min_identity / 100.0
 
         # Run vsearch search with batch queries and multi-threading
-        num_threads = min(os.cpu_count() or 1, num_queries, 8)  # Cap at 8 threads
+        # At most 8 threads, and no more than the caller allows (max_threads, set by ClusterGraph)
+        num_threads = min(getattr(self, 'max_threads', None) or os.cpu_count() or 1, num_queries, 8)
         cmd = [
             'vsearch',
             '--usearch_global', str(batch_query_file),

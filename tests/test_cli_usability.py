@@ -427,3 +427,111 @@ class TestAnalyzeOneScale:
         # the widest pair of the short cluster: 1 mismatch (AAA v AATA is a mismatch and a gap: 2)
         short = next(c for c in report["individual_clusters"] if c["filename"] == "short.fasta")
         assert short["percentiles"]["P100"] == pytest.approx(round(short["percentiles"]["P100"] * length) / length)
+
+
+RUSSULA_100 = Path(__file__).parent / "test_data" / "russula_diverse_100.fasta"
+
+
+class TestRefineOptions:
+    """gaphack-refine takes the options the other commands take: threads, -v, -o, and a way to
+    turn the progress bars off."""
+
+    def _parsed(self, *arguments):
+        import argparse
+        parsed = {}
+        parse_args = argparse.ArgumentParser.parse_args
+
+        def parse_and_stop(parser, *args, **kwargs):
+            parsed["args"] = parse_args(parser, *args, **kwargs)
+            raise SystemExit(0)
+
+        with patch.object(argparse.ArgumentParser, "parse_args", parse_and_stop), \
+                patch("sys.argv", ["gaphack-refine", *arguments]), pytest.raises(SystemExit):
+            refine_main()
+        return parsed["args"]
+
+    def test_short_forms_and_defaults(self):
+        args = self._parsed("-i", "in", "-o", "out")
+        assert (str(args.input_dir), str(args.output_dir)) == ("in", "out")
+        assert args.threads is None and args.no_progress is False and args.verbose is False
+        args = self._parsed("--input-dir", "in", "--output-dir", "out", "-t", "4", "-v", "--no-progress")
+        assert args.threads == 4 and args.verbose and args.no_progress
+        assert self._parsed("-i", "in", "-o", "out", "--show-progress").no_progress is False   # still accepted
+
+    def test_the_worker_limit_reaches_every_stage(self):
+        from gaphack.cluster_refinement import RefinementConfig
+        assert RefinementConfig().num_threads is None
+        assert RefinementConfig(num_threads=3).num_threads == 3
+        with pytest.raises(ValueError, match="num_threads"):
+            RefinementConfig(num_threads=-1)
+
+    def test_the_cluster_graph_keeps_within_the_limit(self):
+        from gaphack.cluster_graph import ClusterGraph
+        graph = ClusterGraph.__new__(ClusterGraph)
+        graph.num_threads = None
+        assert graph._pool_size(1000) >= 1
+        for limit, expected in ((0, 1), (1, 1), (3, 3)):
+            graph.num_threads = limit
+            assert graph._pool_size(1000) == expected and graph._pool_size(2) == min(expected, 2)
+
+    @pytest.mark.skipif(__import__("shutil").which("vsearch") is None, reason="vsearch not installed")
+    def test_near_lists_built_in_this_process_are_the_same(self, tmp_path):
+        from gaphack.refine_distances import build_distance_store
+        sequences, headers, _ = utils.load_sequences_from_fasta(str(RUSSULA_50))
+        pooled = build_distance_store(headers, sequences, radius=0.03, workers=2)
+        here = build_distance_store(headers, sequences, radius=0.03, in_process=True)
+        try:
+            assert here._pool is None                       # nothing was started
+            for i in range(len(headers)):
+                assert sorted(here.near[i].tolist()) == sorted(pooled.near[i].tolist())
+            assert np.array_equal(here.submatrix(range(20)), pooled.submatrix(range(20)), equal_nan=True)
+        finally:
+            pooled.close()
+            here.close()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(__import__("shutil").which("vsearch") is None, reason="vsearch not installed")
+class TestRefineResultDoesNotDependOnThreads:
+    def test_one_process_two_workers_and_every_core_agree(self, tmp_path):
+        records = list(SeqIO.parse(RUSSULA_100, "fasta"))
+        source = tmp_path / "in"
+        source.mkdir()
+        for i, record in enumerate(records):
+            (source / f"s_{i:03d}.fasta").write_text(f">{record.id}\n{record.seq}\n")
+        partitions = []
+        for label, options in (("all", []), ("two", ["-t", "2"]), ("none", ["--threads", "0", "--no-progress"])):
+            assert _run(refine_main, "gaphack-refine", "-i", source, "-o", tmp_path / label, "--no-timestamp",
+                        "--checkpoint-frequency", "0", "--log-level", "ERROR", *options) == 0
+            partitions.append({frozenset(r.id for r in SeqIO.parse(f, "fasta"))
+                               for f in (tmp_path / label).glob("*.fasta")})
+        assert partitions[0] == partitions[1] == partitions[2]
+        assert sum(len(group) for group in partitions[0]) == len(records)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(__import__("shutil").which("vsearch") is None, reason="vsearch not installed")
+class TestRefineLibraryFollowsTheCommand:
+    def test_the_library_call_with_nothing_set_gives_the_commands_clusters(self, tmp_path):
+        """refine_clusters and RefinementConfig default to what gaphack-refine does by default."""
+        from gaphack.cluster_refinement import refine_clusters
+        records = list(SeqIO.parse(RUSSULA_100, "fasta"))
+        source = tmp_path / "in"
+        source.mkdir()
+        clusters = {}
+        for i, record in enumerate(records):
+            (source / f"s_{i:03d}.fasta").write_text(f">{record.id}\n{record.seq}\n")
+            clusters[f"s_{i:03d}"] = [record.id]
+        assert _run(refine_main, "gaphack-refine", "-i", source, "-o", tmp_path / "out", "--no-timestamp",
+                    "--checkpoint-frequency", "0", "--log-level", "ERROR") == 0
+        from_command = {frozenset(r.id for r in SeqIO.parse(f, "fasta")) for f in (tmp_path / "out").glob("*.fasta")}
+
+        refined, info = refine_clusters(clusters, [str(r.seq) for r in records], [r.id for r in records])
+        assert {frozenset(members) for members in refined.values()} == from_command
+        assert info.summary_stats["thresholds"]["min_split_mismatches"] == 4
+        assert info.summary_stats["thresholds"]["fallback_cut_mismatches"] == 8
+
+    def test_fractions_with_the_default_configuration_say_what_to_do(self):
+        from gaphack.cluster_refinement import refine_clusters
+        with pytest.raises(ValueError, match="previous_algorithm"):
+            refine_clusters({"a": ["s"], "b": ["t"]}, ["ACGT" * 150, "ACGA" * 150], ["s", "t"], 0.005, 0.02)

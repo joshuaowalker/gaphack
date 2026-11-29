@@ -95,7 +95,7 @@ def place_partials(clusters: Dict[str, List[str]], partial_headers: Sequence[str
     cluster_at = {h: cid for cid, members in clusters.items() for h in members}
     partial_sequences = [sequence_of[h].upper() for h in partial_headers]
     target_sequences = [sequence_of[h].upper() for h in target_headers]
-    workers = workers or os.cpu_count() or 4
+    workers = (os.cpu_count() or 4) if workers is None else max(1, workers)
     pairs = _search(partial_sequences, target_sequences, workers)
 
     links: Dict[int, Dict[str, List[float]]] = {i: {} for i in range(len(partial_headers))}

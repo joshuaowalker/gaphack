@@ -629,59 +629,90 @@ class RefinementConfig:
 
     Controls parameters for neighborhood-based iterative refinement that
     continues until convergence or iteration limit is reached.
+
+    The defaults are those of the gaphack-refine command: context-free pairwise distances, a
+    vsearch proximity graph, the hybrid:3 acceptance rule, the fallback cut with its merge,
+    the split pass and singleton placement, and scopes of up to 1,000 sequences. They need
+    vsearch. ``RefinementConfig.previous_algorithm()`` gives the configuration of releases
+    before 0.8.0, which was the default here until then.
     """
 
+    # What the defaults were before 0.8.0, and what previous_algorithm() returns
+    PREVIOUS_ALGORITHM = dict(max_full_gaphack_size=300, search_method="blast", distance_method="spoa",
+                              accept="all", split_pass=False, placement=False, fallback_cut=False,
+                              fallback_merge=False, split_max_size=None, max_iterations=10)
+
+    @classmethod
+    def previous_algorithm(cls, **settings) -> "RefinementConfig":
+        """The configuration of releases before 0.8.0, with ``settings`` applied on top.
+
+        Per-scope SPOA distances, a BLAST proximity graph, every scope result applied, no
+        fallback cut, no final stages, scopes of up to 300 sequences and 10 iterations. It
+        takes fractional min_split and max_lump, and needs SPOA and BLAST+, not vsearch.
+        """
+        return cls(**{**cls.PREVIOUS_ALGORITHM, **settings})
+
     def __init__(self,
-                 max_full_gaphack_size: int = 300,
+                 max_full_gaphack_size: int = 1000,
                  close_threshold: Optional[float] = None,
                  max_iterations: Optional[int] = None,
                  k_neighbors: int = 20,
-                 search_method: str = "blast",
+                 search_method: str = "vsearch",
                  random_seed: Optional[int] = None,
-                 distance_method: str = "spoa",
-                 accept: str = "all",
-                 split_pass: bool = False,
-                 placement: bool = False,
+                 distance_method: str = "affine",
+                 accept: str = "hybrid:3",
+                 split_pass: bool = True,
+                 placement: bool = True,
                  distance_cache: Optional[Path] = None,
                  partial_fraction: Optional[float] = None,
-                 fallback_cut: bool = False,
-                 split_max_size: Optional[int] = None,
-                 fallback_merge: bool = False):
+                 fallback_cut: bool = True,
+                 split_max_size: Optional[int] = 300,
+                 fallback_merge: Optional[bool] = None,
+                 num_threads: Optional[int] = None):
         """Initialize refinement configuration.
 
         Args:
-            max_full_gaphack_size: Hard limit for gapHACk input size (default: 300)
+            max_full_gaphack_size: Hard limit for gapHACk input size (default: 1000)
             close_threshold: Distance threshold for finding nearby clusters (default: max_lump)
-            max_iterations: Maximum refinement iterations. Default: 10 with accept="all", as
-                before, and 100 with an acceptance rule. A run with a rule settles, but needs
-                more iterations to do it (5 to 45 on the ITS test sets), and a run stopped by
-                the limit is not near its settled result.
+            max_iterations: Maximum refinement iterations. Default: 100, or 10 with
+                accept="all". A run with an acceptance rule settles, but needs the iterations
+                to do it (5 to 45 on the ITS test sets), and a run stopped by the limit is not
+                near its settled result; without a rule a run may never settle.
             k_neighbors: K-NN graph parameter (default: 20)
-            search_method: "blast" or "vsearch" for proximity graph
+            search_method: "vsearch" (default) or "blast" for proximity graph
             random_seed: Ignored. Seeds are taken in a fixed order (fewest reclusterings first,
                 then larger clusters, then sequence content), so there is nothing to randomize
-            distance_method: Distances inside scopes: "spoa" (an MSA per scope) or "affine"
-                (context-free pairwise, see refine_distances). gaphack-refine defaults to affine.
-            accept: Which scope results to keep: "all", "improve" or "hybrid:N" (see
-                refine_acceptance). gaphack-refine defaults to hybrid:3.
-            split_pass: Run the gap-checked split pass after refinement (see refine_final)
-            placement: Place singletons after refinement (see refine_final)
+            distance_method: Distances inside scopes: "affine" (context-free pairwise, the
+                default; see refine_distances) or "spoa" (an MSA per scope)
+            accept: Which scope results to keep: "hybrid:N" (default hybrid:3), "improve" or
+                "all" (see refine_acceptance)
+            split_pass: Run the gap-checked split pass after refinement (see refine_final;
+                default on)
+            placement: Place singletons after refinement (see refine_final; default on)
             distance_cache: Directory for saved pairwise distances (default: not saved)
             partial_fraction: If set, sequences shorter than this fraction of the median length
                 are left out of refinement and placed afterwards (see refine_partials)
             fallback_cut: Cut a scope at the thresholds' fallback cut when no way of splitting
-                it shows a barcode gap, instead of keeping the least negative gap. Needs
-                mismatch thresholds and the global gap. gaphack-refine turns it on.
-            split_max_size: Largest cluster the split pass re-clusters (default:
+                it shows a barcode gap, instead of keeping the least negative gap (default on).
+                Needs mismatch thresholds, and is applied with the global gap only.
+            split_max_size: Largest cluster the split pass re-clusters (default 300; None:
                 max_full_gaphack_size). The split pass uses the local gap, whose cost grows
-                steeply with cluster size. gaphack-refine sets 300.
+                steeply with cluster size.
             fallback_merge: After the fallback cut, merge the scope's clusters that no barcode
                 gap separates (see refine_nogap), and report what the cut makes of each final
-                cluster (its pieces). Needs fallback_cut. gaphack-refine turns it on.
+                cluster (its pieces). Needs fallback_cut, and is on by default whenever the
+                cut is.
+            num_threads: Worker processes for the pairwise alignments, and threads for the
+                searches (default: every core). 0 aligns in this process and searches on one
+                thread. Results do not depend on it.
         """
         if fallback_merge and not fallback_cut:
             raise ValueError("fallback_merge needs fallback_cut")
-        self.fallback_merge = fallback_merge
+        # Left unset, the merge goes with the cut it follows
+        self.fallback_merge = fallback_cut if fallback_merge is None else fallback_merge
+        if num_threads is not None and num_threads < 0:
+            raise ValueError(f"num_threads must be 0 or more, got {num_threads}")
+        self.num_threads = num_threads
         if split_max_size is not None and split_max_size < 1:
             raise ValueError(f"split_max_size must be at least 1, got {split_max_size}")
         self.split_max_size = split_max_size
@@ -1301,12 +1332,13 @@ def iterative_refinement(
             current_clusters, sequences, headers,
             k_neighbors=config.k_neighbors,
             search_method=config.search_method,
-            show_progress=True,
+            show_progress=show_progress,
             close_threshold=close_threshold,  # Include all neighbors within close_threshold
             medoid_computation_cache=medoid_computation_cache,
             hp_normalize_min_length=hp_normalize_min_length,
             distance_store=distance_store,
-            cluster_order=cluster_order
+            cluster_order=cluster_order,
+            num_threads=config.num_threads
         )
         graph_time = time.time() - graph_start
         timing['proximity_graphs'].append(graph_time)
@@ -1806,9 +1838,9 @@ def refine_clusters(
     all_clusters: Dict[str, List[str]],
     sequences: List[str],
     headers: List[str],
-    min_split: Optional[float],
-    max_lump: Optional[float],
-    target_percentile: int,
+    min_split: Optional[float] = None,
+    max_lump: Optional[float] = None,
+    target_percentile: int = 95,
     config: Optional[RefinementConfig] = None,
     cluster_id_generator=None,
     show_progress: bool = False,
@@ -1854,11 +1886,18 @@ def refine_clusters(
     """
     if config is None:
         config = RefinementConfig()
+    if thresholds is None and min_split is None and max_lump is None:
+        # The command's defaults: whole mismatches (4, 12, margin 4, cut 8 on full ITS)
+        from .refine_thresholds import MismatchThresholds
+        thresholds = MismatchThresholds()
     if thresholds is None:
         if min_split is None or max_lump is None:
             raise ValueError("Give thresholds, or both min_split and max_lump")
         if config.fallback_cut:
-            raise ValueError("The fallback cut is a mismatch count: give thresholds")
+            raise ValueError("Fractional min_split and max_lump cannot be used with the fallback cut, "
+                             "which is a count of mismatches. Leave them out for the default counts, "
+                             "give thresholds=MismatchThresholds(...), or use "
+                             "RefinementConfig.previous_algorithm() or fallback_cut=False")
     elif min_split is not None or max_lump is not None or config.close_threshold is not None:
         raise ValueError("Give thresholds or fractional cutoffs, not both")
 
@@ -1931,7 +1970,9 @@ def refine_clusters(
         store = build_distance_store(list(by_header), list(by_header.values()),
                                      radius=near_radius,
                                      hp_normalize_min_length=hp_normalize_min_length,
-                                     cache_directory=config.distance_cache)
+                                     cache_directory=config.distance_cache,
+                                     workers=config.num_threads or None,
+                                     in_process=config.num_threads == 0)
     # Store distances are whole mismatches / length, so a fractional min_split is rounded to one
     store_min_split = min_split
     fast_merge_mismatches = resolved.min_split if resolved is not None else None
@@ -2023,7 +2064,7 @@ def refine_clusters(
             # a fixed count would allow twice the divergence on a half-length partial
             final_clusters, records = place_partials(
                 final_clusters, partial_headers, sequence_of, max_lump, cluster_id_generator,
-                hp_normalize_min_length=hp_normalize_min_length)
+                hp_normalize_min_length=hp_normalize_min_length, workers=config.num_threads)
             status_counts: Dict[str, int] = {}
             for record in records:
                 status_counts[record["status"]] = status_counts.get(record["status"], 0) + 1
