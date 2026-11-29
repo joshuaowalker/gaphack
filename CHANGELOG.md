@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for `gaphack-refine`'s defaults.
 
 ### Added
-- **`--organism CODE`** on `gaphack`, `gaphack-refine` and `gaphack-blast`: orients the
+- **`--organism CODE`** on all four commands: orients the
   sequences to one strand before anything else, using pyitsx with the ITSx profiles of that
   group (`F` for fungi). Sequences on the reverse strand are reverse-complemented. Sequences
   that pyitsx reports as chimeric, or cannot orient, are left out of the run and of the
@@ -72,11 +72,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   homopolymers stays at the level of other positions through a run length of 5, so a
   difference in a short run is signal: on the *Russula katarinae* / *olympiana* pair, the old
   measure left 2,209 cross-species pairs within a distance of 0.005, and the new one leaves
-  none. The run length is the new option `--hp-normalize-min-length` (default 6) on
-  `gaphack`, `gaphack-blast` and `gaphack-refine`, and `hp_normalize_min_length` in the
-  library. A value of 1 gives the old measure; use it together with `--min-split 0.005`
-  (below). `gaphack-analyze` has no such option and always uses 6, so the distances it
-  reports are larger than in 0.7.x.
+  none. The run length is the new option `--hp-normalize-min-length` (default 6) on all four
+  commands, and `hp_normalize_min_length` in the library. A value of 1 gives the old measure;
+  use it together with `--min-split 0.005` (below). The distances `gaphack-analyze` reports
+  are larger than in 0.7.x for the same reason; its JSON report records the setting, and the
+  `--organism` code.
 - **Requires adjusted-identity 0.2.11 or later**, whose scorer is several times faster
   (286 → 55 µs per aligned pair at hp=1, 347 → 113 µs at hp=6, on fungal ITS rows) with
   identical results: 0 differences from 0.2.10 on 194,276 aligned pairs at both thresholds.
@@ -262,6 +262,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now kept split instead of treated as merge candidates at distance 0.0.
 
 #### `gaphack` and `gaphack-blast`
+- **`gaphack --distance-matrix` works with FASTA output and with `--target`.** With the
+  default FASTA output the run failed after clustering ("Sequences are required"), and with
+  `--target` it stopped on a variable that was never set. The sequences are now read from the
+  input as in any other run, and the matrix replaces only the alignment. So the rows of TSV
+  and text output carry the sequence names, where they were `seq_0`, `seq_1` and so on, and a
+  matrix that is not square or has another number of rows than the input has sequences is
+  refused. On a test file, clusters from a matrix equal those of a run that computes the same
+  distances itself, in both modes.
+- **`gaphack-blast` stops with an error when SPOA is not installed.** It used to exit 0 and
+  write a result with the query alone in its cluster, the reason only among its warnings.
+  It now exits 1 and writes nothing. `BlastAnalyzer` called from Python is unchanged: an
+  alignment that cannot be made still gives a result whose warnings say so.
 - **`gaphack -o folder/name` no longer fails when the folder does not exist.** The run used to
   stop only after clustering had finished. The folder is now created at the start. A path ending
   in `/` is a folder, and the files in it are named after the input.

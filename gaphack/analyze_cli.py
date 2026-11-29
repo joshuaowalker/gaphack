@@ -9,7 +9,7 @@ import argparse
 import logging
 import sys
 from pathlib import Path
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 import numpy as np
 import matplotlib
 matplotlib.use('Agg')  # Use non-interactive backend
@@ -24,7 +24,7 @@ from .analyze import (
     create_combined_histogram,
     format_analysis_report
 )
-from .utils import load_sequences_from_fasta
+from .utils import load_sequences_from_fasta, orient_sequences
 from .version import __version__
 
 
@@ -66,12 +66,17 @@ def validate_fasta_files(fasta_paths: List[str]) -> List[Path]:
     return validated_paths
 
 
-def analyze_single_cluster(fasta_path: Path) -> Dict[str, Any]:
+def analyze_single_cluster(fasta_path: Path, hp_normalize_min_length: int = 6,
+                           organism: Optional[str] = None) -> Dict[str, Any]:
     """
     Analyze a single FASTA file as a cluster.
 
     Args:
         fasta_path: Path to FASTA file
+        hp_normalize_min_length: Shortest homopolymer run whose length differences are ignored
+        organism: ITSx organism group code. If given, the sequences are oriented to one
+            strand first, and those found chimeric or not orientable are left out
+            (counted in the result as 'n_discarded')
 
     Returns:
         Dictionary with cluster analysis results
@@ -92,13 +97,21 @@ def analyze_single_cluster(fasta_path: Path) -> Dict[str, Any]:
             'percentiles': {}
         }
 
+    # Orient to one strand. A failure here (pyitsx missing, unknown organism code) is not this
+    # file's fault, so it is not caught: it ends the run
+    n_loaded = len(sequences)
+    if organism and sequences:
+        sequences, headers, orient_warnings = orient_sequences(sequences, headers, organism=organism)
+        for warning in orient_warnings:
+            logging.warning(f"{fasta_path.name}: {warning}")
+
     # Calculate intra-cluster distances
-    distances = calculate_intra_cluster_distances(sequences)
-    
+    distances = calculate_intra_cluster_distances(sequences, hp_normalize_min_length=hp_normalize_min_length)
+
     # Calculate percentiles
     percentiles = calculate_percentiles(distances)
-    
-    return {
+
+    result = {
         'filename': fasta_path.name,
         'n_sequences': len(sequences),
         'n_distances': len(distances),
@@ -107,6 +120,9 @@ def analyze_single_cluster(fasta_path: Path) -> Dict[str, Any]:
         'sequences': sequences,  # Keep for global analysis
         'headers': headers
     }
+    if organism:
+        result['n_discarded'] = n_loaded - len(sequences)
+    return result
 
 
 def create_output_directory(output_dir: str) -> Path:
@@ -178,6 +194,28 @@ Examples:
         help='Percentiles for barcode gap analysis (default: 90 95)'
     )
     
+    # Sequence preprocessing and distance scoring, as in gaphack
+    parser.add_argument(
+        '--organism',
+        type=str,
+        default=None,
+        metavar='CODE',
+        help='ITSx organism group code for pyitsx sequence orientation '
+             '(e.g., "F" for Fungi, "T" for Tracheophyta). '
+             'If set, the sequences of each file are oriented to consistent strand and '
+             'chimeric/undetectable sequences are left out of the analysis. Requires pyitsx.'
+    )
+    parser.add_argument(
+        '--hp-normalize-min-length',
+        type=int,
+        default=6,
+        metavar='N',
+        help='Minimum homopolymer run length for normalization. '
+             'HP runs shorter than N are counted as edits instead of being normalized away '
+             '(default: 6, the default of the other gapHACk tools). '
+             'Use 1 to normalize all HP length differences, as releases before 0.8.0 did.'
+    )
+
     # Other options
     parser.add_argument(
         '-v', '--verbose',
@@ -218,7 +256,9 @@ Examples:
         all_sequences_by_cluster = []
 
         for fasta_path in fasta_paths:
-            result = analyze_single_cluster(fasta_path)
+            result = analyze_single_cluster(fasta_path,
+                                            hp_normalize_min_length=args.hp_normalize_min_length,
+                                            organism=args.organism)
             cluster_results.append(result)
             
             if 'sequences' in result:
@@ -249,7 +289,8 @@ Examples:
         
         # Calculate global inter-cluster distances
         valid_cluster_sequences = [r['sequences'] for r in cluster_results if 'sequences' in r and len(r['sequences']) > 0]
-        all_inter_distances = calculate_inter_cluster_distances(valid_cluster_sequences)
+        all_inter_distances = calculate_inter_cluster_distances(
+            valid_cluster_sequences, hp_normalize_min_length=args.hp_normalize_min_length)
         
         # Calculate global statistics
         global_stats = {
@@ -301,7 +342,9 @@ Examples:
                 'global_statistics': global_stats,
                 'barcode_gap_metrics': gap_metrics,
                 'analysis_parameters': {
-                    'gap_percentiles': args.gap_percentiles
+                    'gap_percentiles': args.gap_percentiles,
+                    'hp_normalize_min_length': args.hp_normalize_min_length,
+                    'organism': args.organism
                 }
             }
             

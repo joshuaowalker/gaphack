@@ -13,12 +13,15 @@ import logging
 from .utils import load_sequences_from_fasta, calculate_distance_matrix
 
 
-def calculate_intra_cluster_distances(sequences: List[str]) -> np.ndarray:
+def calculate_intra_cluster_distances(sequences: List[str],
+                                      hp_normalize_min_length: int = 6) -> np.ndarray:
     """
     Calculate all pairwise distances within a cluster.
 
     Args:
         sequences: List of DNA sequences
+        hp_normalize_min_length: Shortest homopolymer run whose length differences are
+            ignored (see calculate_distance_matrix)
 
     Returns:
         1D array of pairwise distances (upper triangle, excluding diagonal)
@@ -26,7 +29,8 @@ def calculate_intra_cluster_distances(sequences: List[str]) -> np.ndarray:
     if len(sequences) < 2:
         return np.array([])
 
-    distance_matrix = calculate_distance_matrix(sequences)
+    distance_matrix = calculate_distance_matrix(sequences,
+                                                hp_normalize_min_length=hp_normalize_min_length)
     
     # Extract upper triangle (excluding diagonal)
     n = len(sequences)
@@ -38,12 +42,15 @@ def calculate_intra_cluster_distances(sequences: List[str]) -> np.ndarray:
     return np.array(distances)
 
 
-def calculate_inter_cluster_distances(cluster_sequences: List[List[str]]) -> np.ndarray:
+def calculate_inter_cluster_distances(cluster_sequences: List[List[str]],
+                                      hp_normalize_min_length: int = 6) -> np.ndarray:
     """
     Calculate all pairwise distances between different clusters.
 
     Args:
         cluster_sequences: List of sequence lists, one per cluster
+        hp_normalize_min_length: Shortest homopolymer run whose length differences are
+            ignored (see calculate_distance_matrix)
 
     Returns:
         1D array of inter-cluster pairwise distances
@@ -63,7 +70,8 @@ def calculate_inter_cluster_distances(cluster_sequences: List[List[str]]) -> np.
         return np.array([])
 
     # Calculate full distance matrix
-    distance_matrix = calculate_distance_matrix(all_sequences)
+    distance_matrix = calculate_distance_matrix(all_sequences,
+                                                hp_normalize_min_length=hp_normalize_min_length)
     
     # Extract inter-cluster distances
     inter_distances = []
@@ -305,6 +313,8 @@ def format_analysis_report(cluster_stats: List[Dict],
     for i, stats in enumerate(cluster_stats):
         lines.append(f"\nCluster {i+1}: {stats['filename']}")
         lines.append(f"  Sequences: {stats['n_sequences']:,}")
+        if stats.get('n_discarded'):
+            lines.append(f"  Left out by orientation: {stats['n_discarded']:,}")
         lines.append(f"  Distances: {stats['n_distances']:,}")
         
         if stats['n_distances'] > 0:
