@@ -247,21 +247,12 @@ class TestAnalyzeCLI:
             test_args = ['gaphack-analyze', str(cluster_file1), str(cluster_file2), '-o', str(output_dir)]
 
             with patch('sys.argv', test_args), \
-                 patch('gaphack.analyze_cli.analyze_single_cluster') as mock_analyze:
+                 patch('gaphack.analyze_cli.calculate_cluster_distances') as mock_distances:
 
-                # Mock analysis function to return expected structure
-                # Use longer sequences to avoid minimum overlap failures
-                mock_analyze.return_value = {
-                    'filename': 'test_cluster.fasta',
-                    'n_sequences': 3,
-                    'n_distances': 3,
-                    'distances': [0.1, 0.2, 0.3],
-                    'percentiles': {
-                        'P5': 0.1, 'P25': 0.15, 'P50': 0.2, 'P75': 0.25, 'P95': 0.3
-                    },
-                    'sequences': ['ATCG' * 50, 'ATCG' * 50, 'GCTA' * 50],  # 200bp sequences
-                    'headers': ['seq_0', 'seq_1', 'seq_2']
-                }
+                # Mock the distances: these toy sequences are too short to score
+                import numpy as np
+                mock_distances.return_value = ([np.array([0.1]), np.array([])],
+                                               np.array([0.5, 0.6]), 16)
 
                 try:
                     analyze_main()

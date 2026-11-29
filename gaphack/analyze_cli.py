@@ -16,6 +16,7 @@ matplotlib.use('Agg')  # Use non-interactive backend
 import matplotlib.pyplot as plt
 
 from .analyze import (
+    calculate_cluster_distances,
     calculate_intra_cluster_distances,
     calculate_inter_cluster_distances,
     calculate_percentiles,
@@ -66,11 +67,59 @@ def validate_fasta_files(fasta_paths: List[str]) -> List[Path]:
     return validated_paths
 
 
+def load_cluster(fasta_path: Path, organism: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Read one FASTA file as a cluster, orienting its sequences if an organism code is given.
+
+    Returns a dictionary with 'filename', 'sequences', 'headers', 'n_discarded' when oriented,
+    and 'error' when the file could not be read.
+    """
+    logging.info(f"Loading cluster: {fasta_path.name}")
+    try:
+        sequences, headers, _ = load_sequences_from_fasta(str(fasta_path))
+    except Exception as e:
+        logging.error(f"Error loading {fasta_path}: {e}")
+        return {'filename': fasta_path.name, 'error': str(e), 'sequences': [], 'headers': []}
+
+    # Orient to one strand. A failure here (pyitsx missing, unknown organism code) is not this
+    # file's fault, so it is not caught: it ends the run
+    cluster = {'filename': fasta_path.name}
+    if organism:
+        n_loaded = len(sequences)
+        if sequences:
+            sequences, headers, orient_warnings = orient_sequences(sequences, headers, organism=organism)
+            for warning in orient_warnings:
+                logging.warning(f"{fasta_path.name}: {warning}")
+        cluster['n_discarded'] = n_loaded - len(sequences)
+    cluster.update(sequences=sequences, headers=headers)
+    return cluster
+
+
+def cluster_result(cluster: Dict[str, Any], distances: np.ndarray) -> Dict[str, Any]:
+    """The report entry of a loaded cluster, given its within-cluster distances."""
+    result = {
+        'filename': cluster['filename'],
+        'n_sequences': len(cluster['sequences']),
+        'n_distances': len(distances),
+        'distances': distances,
+        'percentiles': calculate_percentiles(distances),
+        'sequences': cluster['sequences'],
+        'headers': cluster['headers'],
+    }
+    for key in ('error', 'n_discarded'):
+        if key in cluster:
+            result[key] = cluster[key]
+    return result
+
+
 def analyze_single_cluster(fasta_path: Path, hp_normalize_min_length: int = 6,
                            organism: Optional[str] = None, distance_method: str = "affine",
                            num_threads: Optional[int] = 0) -> Dict[str, Any]:
     """
-    Analyze a single FASTA file as a cluster.
+    Analyze a single FASTA file as a cluster, on its own.
+
+    Its distances are divided by its own median length. The command does not use this: it
+    puts all clusters on one scale (``calculate_cluster_distances``).
 
     Args:
         fasta_path: Path to FASTA file
@@ -272,21 +321,16 @@ Examples:
     logging.info(f"Output directory: {output_dir}")
 
     try:
-        # Analyze individual clusters
-        cluster_results = []
-        all_sequences_by_cluster = []
+        # Load every cluster first: all distances are divided by one length, the median of
+        # all the sequences, so that within and between clusters are on one scale
+        loaded = [load_cluster(fasta_path, organism=args.organism) for fasta_path in fasta_paths]
+        intra_by_cluster, all_inter_distances, normalization_length = calculate_cluster_distances(
+            [cluster['sequences'] for cluster in loaded],
+            hp_normalize_min_length=args.hp_normalize_min_length,
+            distance_method=args.distance, num_threads=args.threads)
+        cluster_results = [cluster_result(cluster, distances)
+                           for cluster, distances in zip(loaded, intra_by_cluster)]
 
-        for fasta_path in fasta_paths:
-            result = analyze_single_cluster(fasta_path,
-                                            hp_normalize_min_length=args.hp_normalize_min_length,
-                                            organism=args.organism,
-                                            distance_method=args.distance,
-                                            num_threads=args.threads)
-            cluster_results.append(result)
-            
-            if 'sequences' in result:
-                all_sequences_by_cluster.append(result['sequences'])
-        
         # Generate individual cluster histograms
         if not args.no_plots:
             logging.info("Generating individual cluster histograms...")
@@ -310,15 +354,10 @@ Examples:
             sys.exit(1)
         all_intra_distances = np.concatenate(intra_arrays)
         
-        # Calculate global inter-cluster distances
-        valid_cluster_sequences = [r['sequences'] for r in cluster_results if 'sequences' in r and len(r['sequences']) > 0]
-        all_inter_distances = calculate_inter_cluster_distances(
-            valid_cluster_sequences, hp_normalize_min_length=args.hp_normalize_min_length,
-            distance_method=args.distance, num_threads=args.threads)
-        
         # Calculate global statistics
         global_stats = {
             'total_sequences': sum(r['n_sequences'] for r in cluster_results),
+            'normalization_length': normalization_length,
             'n_intra': len(all_intra_distances),
             'n_inter': len(all_inter_distances),
             'intra_percentiles': calculate_percentiles(all_intra_distances),
