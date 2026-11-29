@@ -7,6 +7,7 @@ Analyzes BLAST results to identify conspecific sequences (same species as query)
 import argparse
 import json
 import logging
+import shutil
 import sys
 from typing import List, Tuple
 
@@ -181,6 +182,14 @@ Output fields:
 
     # Setup logging
     setup_logging(args.verbose, args.quiet)
+
+    # Nothing can be aligned without SPOA. The analysis would still hand back a result, the
+    # query alone in its cluster with the reason only among its warnings, and the command
+    # would exit 0. A missing program must not look like an answer
+    if shutil.which('spoa') is None:
+        from .utils import spoa_failure_reasons
+        logging.error(f"Error: gaphack-blast needs SPOA to align the sequences, and {spoa_failure_reasons()}.")
+        sys.exit(1)
 
     try:
         # Load sequences

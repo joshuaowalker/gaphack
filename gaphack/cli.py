@@ -172,7 +172,9 @@ Examples:
     )
     parser.add_argument(
         '--distance-matrix',
-        help='Use pre-computed distance matrix (CSV format) instead of calculating from sequences'
+        help='Use a pre-computed distance matrix (CSV, one row and one column per input sequence, '
+             'in the order of the input) instead of aligning the sequences. The input FASTA is still '
+             'read: for the names in the output, for FASTA output, and to find the --target sequences'
     )
     parser.add_argument(
         '-t', '--threads',
@@ -263,31 +265,44 @@ Examples:
         # the clustering had finished
         Path(args.output).parent.mkdir(parents=True, exist_ok=True)
 
-        # Load sequences or distance matrix
+        if args.distance_matrix and not Path(args.distance_matrix).exists():
+            logging.error(f"Distance matrix file not found: {args.distance_matrix}")
+            sys.exit(1)
+
+        # Load sequences from FASTA file(s). A distance matrix replaces only the alignment:
+        # the sequences still give the names in the output, the FASTA output and the targets
+        sequences = []
+        headers = []
+        for input_path in input_paths:
+            logging.info(f"Loading sequences from {input_path}")
+            file_sequences, file_headers, _ = load_sequences_from_fasta(str(input_path))
+            sequences.extend(file_sequences)
+            headers.extend(file_headers)
+            logging.info(f"Loaded {len(file_sequences)} sequences from {input_path.name}")
+
+        if len(input_paths) > 1:
+            logging.info(f"Total: {len(sequences)} sequences from {len(input_paths)} files")
+
         if args.distance_matrix:
-            dm_path = Path(args.distance_matrix)
-            if not dm_path.exists():
-                logging.error(f"Distance matrix file not found: {args.distance_matrix}")
-                sys.exit(1)
             logging.info(f"Loading distance matrix from {args.distance_matrix}")
-
-            distance_matrix = np.loadtxt(args.distance_matrix, delimiter=',')
-            headers = None  # Headers would need to be loaded separately
-            logging.info(f"Loaded {len(distance_matrix)} x {len(distance_matrix)} distance matrix")
+            distance_matrix = np.atleast_2d(np.loadtxt(args.distance_matrix, delimiter=','))
+            rows, columns = distance_matrix.shape
+            if rows != columns:
+                logging.error(f"The distance matrix in {args.distance_matrix} is not square "
+                              f"({rows} rows, {columns} columns)")
+                sys.exit(1)
+            if rows != len(sequences):
+                logging.error(f"The distance matrix has {rows} rows and the input has {len(sequences)} "
+                              f"sequences. It needs one row and one column per input sequence, in the "
+                              f"order of the input.")
+                sys.exit(1)
+            logging.info(f"Loaded {rows} x {rows} distance matrix")
+            if args.organism:
+                # Orientation could drop sequences, and the rows of the matrix would no longer
+                # be theirs. Nothing is aligned here, so the strand does not matter either
+                logging.warning("--organism is ignored with --distance-matrix: the distances are "
+                                "already computed, so no sequence is oriented or left out")
         else:
-            # Load sequences from FASTA file(s)
-            sequences = []
-            headers = []
-            for input_path in input_paths:
-                logging.info(f"Loading sequences from {input_path}")
-                file_sequences, file_headers, _ = load_sequences_from_fasta(str(input_path))
-                sequences.extend(file_sequences)
-                headers.extend(file_headers)
-                logging.info(f"Loaded {len(file_sequences)} sequences from {input_path.name}")
-
-            if len(input_paths) > 1:
-                logging.info(f"Total: {len(sequences)} sequences from {len(input_paths)} files")
-            
             # Validate sequences
             is_valid, errors = validate_sequences(sequences)
             if not is_valid:
@@ -357,14 +372,18 @@ Examples:
                 target_percentile=args.target_percentile,
             )
 
-            # Create MSA-based distance provider for consistent alignment
-            from .distance_providers import MSACachedDistanceProvider
-            logging.info(f"Creating MSA for {len(sequences)} sequences...")
-            distance_provider = MSACachedDistanceProvider(
-                sequences,
-                headers,
-                hp_normalize_min_length=args.hp_normalize_min_length
-            )
+            if args.distance_matrix:
+                from .distance_providers import PrecomputedDistanceProvider
+                distance_provider = PrecomputedDistanceProvider(distance_matrix)
+            else:
+                # Create MSA-based distance provider for consistent alignment
+                from .distance_providers import MSACachedDistanceProvider
+                logging.info(f"Creating MSA for {len(sequences)} sequences...")
+                distance_provider = MSACachedDistanceProvider(
+                    sequences,
+                    headers,
+                    hp_normalize_min_length=args.hp_normalize_min_length
+                )
 
             target_cluster, remaining_sequences, metrics = clustering.cluster(distance_provider, target_indices, sequences)
             
@@ -417,7 +436,7 @@ Examples:
             logging.info(f"Writing results to: {args.output}")
         
         # Need sequences for FASTA format
-        sequences_for_output = sequences if args.format == 'fasta' and not args.distance_matrix else None
+        sequences_for_output = sequences if args.format == 'fasta' else None
         
         # Use appropriate label for singletons vs unclustered
         singleton_label = "unclustered" if args.target else "singleton"

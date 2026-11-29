@@ -217,7 +217,12 @@ gaphack file1.fasta file2.fasta file3.fasta -o combined
 
 # Target mode clustering
 gaphack input.fasta --target seeds.fasta -o target_cluster
+
+# Distances from a matrix you computed yourself, instead of aligning the sequences
+gaphack input.fasta --distance-matrix distances.csv -o myclusters
 ```
+
+`--distance-matrix` takes a CSV file with one row and one column per input sequence, in the order of the input. The input FASTA is still read: for the names in the output, for FASTA output, and to find the `--target` sequences. A matrix of another size is refused. `--organism` is ignored with a matrix, since nothing is aligned and no sequence may be left out.
 
 With custom parameters:
 ```bash
@@ -440,7 +445,12 @@ gaphack-analyze *.fasta -o analysis_results --format json
 
 # Skip plots and use TSV output (-o is a folder; this writes tables/analysis_report.tsv)
 gaphack-analyze clusters/*.fasta --no-plots --format tsv -o tables/
+
+# Orient the sequences first, and measure distances as releases before 0.8.0 did
+gaphack-analyze clusters/*.fasta --organism F --hp-normalize-min-length 1
 ```
+
+`--organism` and `--hp-normalize-min-length` work as in the other commands (see [Strand Orientation](#strand-orientation) and [Homopolymer Run Length](#homopolymer-run-length)). Analyze clusters with the settings they were made with. The JSON report records both settings, and how many sequences of each cluster orientation left out.
 
 **Analysis Output:**
 - **Individual cluster histograms**: Distance distributions within each cluster
@@ -563,13 +573,11 @@ gapHACk expects **locus-trimmed sequences** — for fungal ITS work, reads trimm
 
 All sequences must be on the same strand. A record on the reverse strand looks unrelated to its own species: in `tests/test_data/russula_diverse_50.fasta` two of the seven records of one species are reverse-complemented, and they come out as a cluster of their own.
 
-`--organism CODE` (on `gaphack`, `gaphack-refine` and `gaphack-blast`) orients the sequences before anything else, using [pyitsx](https://pypi.org/project/pyitsx/) with the ITSx profiles of that group (`F` for fungi). On that test file, `--organism F` puts all seven records in one cluster.
+`--organism CODE` (on all four commands) orients the sequences before anything else, using [pyitsx](https://pypi.org/project/pyitsx/) with the ITSx profiles of that group (`F` for fungi). On that test file, `--organism F` puts all seven records in one cluster.
 
 - Sequences found on the reverse strand are reverse-complemented.
 - Sequences that pyitsx reports as chimeric, or cannot orient, are left out of the run and of the output. A warning names each one.
 - It needs the optional dependency, `pip install "gaphack[orientation]"`, and the ITSx HMM profiles that pyitsx reads.
-
-`gaphack-analyze` has no such option: orient its input beforehand.
 
 ## Distance Calculation
 
@@ -585,7 +593,7 @@ Only the homopolymer run length can be set from the command line. The other para
 
 ### Homopolymer Run Length
 
-Sequencing errors in homopolymers grow with the length of the run, so a length difference in a long run says little, while one in a short run is as reliable as any other difference. `--hp-normalize-min-length` (default 6, on `gaphack`, `gaphack-refine` and `gaphack-blast`) is the shortest run whose length differences are ignored. `gaphack-analyze` has no such option and always uses 6.
+Sequencing errors in homopolymers grow with the length of the run, so a length difference in a long run says little, while one in a short run is as reliable as any other difference. `--hp-normalize-min-length` (default 6, on all four commands) is the shortest run whose length differences are ignored.
 
 Releases before 0.8.0 ignored every homopolymer length difference, which is `--hp-normalize-min-length 1`. Distances are larger under the new setting, about 2 mismatches for close pairs of ITS sequences, so thresholds chosen for 0.7.x do not carry over (see [Default thresholds](#default-thresholds)).
 

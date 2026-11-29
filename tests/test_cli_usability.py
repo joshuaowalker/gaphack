@@ -1,18 +1,25 @@
 """Small things the commands should get right for the person typing them.
 
 Output folders that do not exist yet, a percentile in target mode, thresholds that contradict
-each other, and a missing external program: each used to end in a late failure, a refusal or a
-misleading message.
+each other, a missing external program, a distance matrix, and options one command had and
+another lacked: each used to end in a late failure, a refusal, a misleading message or an
+answer that was not one.
 """
+import json
 import logging
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 import pytest
 from Bio import SeqIO
 
 from gaphack import utils
+from gaphack.analyze import (calculate_inter_cluster_distances, calculate_intra_cluster_distances,
+                             format_analysis_report)
+from gaphack.analyze_cli import analyze_single_cluster, main as analyze_main
 from gaphack.blast_analysis import BlastAnalyzer
+from gaphack.blast_cli import main as blast_main
 from gaphack.cli import main as gaphack_main
 from gaphack.core import GapOptimizedClustering
 from gaphack.refine_cli import main as refine_main, missing_programs
@@ -158,3 +165,191 @@ class TestRefineInputErrors:
         errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
         assert errors and all(r.exc_info is None for r in errors)
         assert str(folder) in caplog.text
+
+
+@pytest.fixture(scope="module")
+def russula_50_matrix(tmp_path_factory):
+    """The SPOA distance matrix of the 50-sequence file as CSV, and its first record as a seed."""
+    folder = tmp_path_factory.mktemp("matrix")
+    sequences, headers, _ = utils.load_sequences_from_fasta(str(RUSSULA_50))
+    matrix = utils.calculate_distance_matrix(sequences, show_progress=False)
+    np.savetxt(folder / "matrix.csv", matrix, delimiter=",")
+    (folder / "seed.fasta").write_text(f">{headers[0]}\n{sequences[0]}\n")
+    return folder / "matrix.csv", folder / "seed.fasta", headers, matrix
+
+
+def _tsv(path: Path) -> dict:
+    rows = [line.split("\t") for line in path.read_text().splitlines()[1:]]
+    return {name: cluster for name, cluster in rows}
+
+
+class TestDistanceMatrix:
+    """--distance-matrix replaces the alignment, not the sequences: they are still read, for
+    the names, for FASTA output and to find the targets."""
+
+    def test_fasta_output_is_written(self, russula_50_matrix, tmp_path):
+        """The default format used to fail after clustering: "Sequences are required"."""
+        matrix, _, headers, _ = russula_50_matrix
+        assert _run(gaphack_main, "gaphack", RUSSULA_50, "--distance-matrix", matrix,
+                    "--gap-method", "global", "-o", tmp_path / "run") == 0
+        records = [r.id for p in tmp_path.glob("run.*.fasta") for r in SeqIO.parse(p, "fasta")]
+        assert sorted(records) == sorted(headers)
+
+    def test_rows_carry_the_names_and_the_result_of_a_run_without_a_matrix(self, russula_50_matrix, tmp_path):
+        matrix, _, headers, _ = russula_50_matrix
+        assert _run(gaphack_main, "gaphack", RUSSULA_50, "--distance-matrix", matrix,
+                    "--gap-method", "global", "--format", "tsv", "-o", tmp_path / "matrix.tsv") == 0
+        assert _run(gaphack_main, "gaphack", RUSSULA_50,
+                    "--gap-method", "global", "--format", "tsv", "-o", tmp_path / "plain.tsv") == 0
+        assert set(_tsv(tmp_path / "matrix.tsv")) == set(headers)
+        assert _tsv(tmp_path / "matrix.tsv") == _tsv(tmp_path / "plain.tsv")
+
+    def test_target_mode_runs_on_a_matrix(self, russula_50_matrix, tmp_path):
+        """It used to stop on a variable that was never set."""
+        matrix, seed, headers, _ = russula_50_matrix
+        assert _run(gaphack_main, "gaphack", RUSSULA_50, "--distance-matrix", matrix, "--target", seed,
+                    "--format", "tsv", "-o", tmp_path / "matrix.tsv") == 0
+        assert _run(gaphack_main, "gaphack", RUSSULA_50, "--target", seed,
+                    "--format", "tsv", "-o", tmp_path / "plain.tsv") == 0
+        with_matrix = _tsv(tmp_path / "matrix.tsv")
+        assert with_matrix[headers[0]] == "cluster_1"
+        assert with_matrix == _tsv(tmp_path / "plain.tsv")
+
+    @pytest.mark.parametrize("shape, said", [((40, 40), "40 rows and the input has 50 sequences"),
+                                             ((40, 50), "not square")])
+    def test_a_matrix_that_does_not_fit_the_input_is_refused(self, russula_50_matrix, tmp_path, caplog,
+                                                             shape, said):
+        _, _, _, matrix = russula_50_matrix
+        np.savetxt(tmp_path / "wrong.csv", matrix[:shape[0], :shape[1]], delimiter=",")
+        with caplog.at_level(logging.ERROR):
+            assert _run(gaphack_main, "gaphack", RUSSULA_50, "--distance-matrix", tmp_path / "wrong.csv",
+                        "--format", "tsv", "-o", tmp_path / "out.tsv") == 1
+        assert said in caplog.text
+        assert not (tmp_path / "out.tsv").exists()
+
+    def test_orientation_is_left_out_with_a_matrix(self, russula_50_matrix, tmp_path, caplog, monkeypatch):
+        """Orienting can drop sequences, and the rows of the matrix would no longer be theirs."""
+        matrix, _, headers, _ = russula_50_matrix
+
+        def must_not_run(*args, **kwargs):
+            raise AssertionError("sequences were oriented although a distance matrix was given")
+
+        monkeypatch.setattr("gaphack.cli.orient_sequences", must_not_run)
+        with caplog.at_level(logging.WARNING):
+            assert _run(gaphack_main, "gaphack", RUSSULA_50, "--distance-matrix", matrix, "--organism", "F",
+                        "--gap-method", "global", "--format", "tsv", "-o", tmp_path / "out.tsv") == 0
+        assert "--organism is ignored with --distance-matrix" in caplog.text
+        assert set(_tsv(tmp_path / "out.tsv")) == set(headers)
+
+
+class TestBlastNeedsSpoa:
+    def test_the_command_stops_when_spoa_is_not_installed(self, tmp_path, caplog, capsys, monkeypatch):
+        """It used to exit 0 with a result: the query alone in its cluster, the reason in a warning."""
+        monkeypatch.setattr("gaphack.blast_cli.shutil.which", lambda program: None)
+        with caplog.at_level(logging.ERROR):
+            assert _run(blast_main, "gaphack-blast", RUSSULA_50, "-o", tmp_path / "result.json") == 1
+        assert "needs SPOA" in caplog.text and "not found on the PATH" in caplog.text
+        assert not (tmp_path / "result.json").exists()
+        assert capsys.readouterr().out == ""
+
+    def test_the_library_still_returns_its_result_with_a_warning(self, monkeypatch):
+        """Callers of BlastAnalyzer read the warnings of a result; that contract is unchanged."""
+        monkeypatch.setattr(utils, "run_spoa_msa", lambda sequences: None)
+        result = BlastAnalyzer(show_progress=False).analyze(["ACGTACGTACGTACGT", "ACGTACGTACGTACGA"], ["q", "h"])
+        assert result.query_cluster_size == 1
+        assert "MSA alignment failed" in result.warnings[0]
+
+
+# Two records that differ by one base of a three-base homopolymer, and nothing else
+_LEFT, _RIGHT = "ACGTCGTAGCTAGCTAGGCTAGCATCGATCG", "CTGACTGATCGATCGTAGCTAGCTAGCATG"
+SHORT_RUN = [_LEFT + "AAA" + _RIGHT, _LEFT + "AAAA" + _RIGHT]
+
+
+def _reverse_complement(sequence: str) -> str:
+    return sequence.translate(str.maketrans("ACGT", "TGCA"))[::-1]
+
+
+class TestAnalyzeOptions:
+    """gaphack-analyze takes the homopolymer setting and the orientation of the other commands."""
+
+    def test_distances_follow_the_homopolymer_setting(self):
+        assert calculate_intra_cluster_distances(SHORT_RUN)[0] > 0                       # default 6
+        assert calculate_intra_cluster_distances(SHORT_RUN, hp_normalize_min_length=6)[0] > 0
+        assert calculate_intra_cluster_distances(SHORT_RUN, hp_normalize_min_length=1)[0] == 0
+        between = [[SHORT_RUN[0]], [SHORT_RUN[1]]]
+        assert calculate_inter_cluster_distances(between)[0] > 0
+        assert calculate_inter_cluster_distances(between, hp_normalize_min_length=1)[0] == 0
+
+    def _clusters(self, folder: Path):
+        folder.mkdir()
+        (folder / "one.fasta").write_text(f">a1\n{SHORT_RUN[0]}\n>a2\n{SHORT_RUN[1]}\n")
+        (folder / "two.fasta").write_text(f">b1\n{SHORT_RUN[0][::-1]}\n>b2\n{SHORT_RUN[1][::-1]}\n")
+        return folder / "one.fasta", folder / "two.fasta"
+
+    @pytest.mark.parametrize("setting, widest", [(None, "positive"), ("6", "positive"), ("1", "zero")])
+    def test_the_command_passes_the_homopolymer_setting_on(self, tmp_path, setting, widest):
+        one, two = self._clusters(tmp_path / "in")
+        options = [] if setting is None else ["--hp-normalize-min-length", setting]
+        assert _run(analyze_main, "gaphack-analyze", one, two, "--no-plots", "--format", "json",
+                    "-o", tmp_path / "out", *options) == 0
+        report = json.loads((tmp_path / "out" / "analysis_report.json").read_text())
+        assert report["analysis_parameters"]["hp_normalize_min_length"] == int(setting or 6)
+        assert report["analysis_parameters"]["organism"] is None
+        p100 = report["individual_clusters"][0]["percentiles"]["P100"]
+        assert (p100 > 0) if widest == "positive" else (p100 == 0)
+        assert "n_discarded" not in report["individual_clusters"][0]
+
+    def _fake_orientation(self, monkeypatch):
+        """Stands in for pyitsx: turns the records named *_rc, and drops those named *_chimera."""
+        calls = []
+
+        def orient(sequences, headers, organism="F"):
+            calls.append(organism)
+            kept = [(s, h) for s, h in zip(sequences, headers) if not h.endswith("_chimera")]
+            warnings = [f"Chimeric sequence discarded: {h}" for h in headers if h.endswith("_chimera")]
+            return ([_reverse_complement(s) if h.endswith("_rc") else s for s, h in kept],
+                    [h for _, h in kept], warnings)
+
+        monkeypatch.setattr("gaphack.analyze_cli.orient_sequences", orient)
+        return calls
+
+    def test_orientation_turns_and_leaves_out_before_the_distances(self, tmp_path, monkeypatch, caplog):
+        calls = self._fake_orientation(monkeypatch)
+        cluster = tmp_path / "mixed.fasta"
+        cluster.write_text(f">a1\n{SHORT_RUN[0]}\n>a2_rc\n{_reverse_complement(SHORT_RUN[0])}\n"
+                           f">a3_chimera\n{SHORT_RUN[1]}\n")
+        with caplog.at_level(logging.WARNING):
+            result = analyze_single_cluster(cluster, organism="F")
+        assert calls == ["F"]
+        assert result["headers"] == ["a1", "a2_rc"] and result["n_sequences"] == 2
+        assert result["n_discarded"] == 1
+        assert result["distances"].tolist() == [0.0]            # the turned record equals the first
+        assert "mixed.fasta: Chimeric sequence discarded: a3_chimera" in caplog.text
+
+    def test_without_the_option_nothing_is_oriented(self, tmp_path, monkeypatch):
+        calls = self._fake_orientation(monkeypatch)
+        one, _ = self._clusters(tmp_path / "in")
+        result = analyze_single_cluster(one)
+        assert calls == [] and "n_discarded" not in result and result["n_sequences"] == 2
+
+    def test_the_command_passes_the_organism_on_and_reports_what_was_left_out(self, tmp_path, monkeypatch):
+        calls = self._fake_orientation(monkeypatch)
+        one, two = self._clusters(tmp_path / "in")
+        with open(one, "a") as f:
+            f.write(f">a3_chimera\n{SHORT_RUN[1]}\n")
+        assert _run(analyze_main, "gaphack-analyze", one, two, "--no-plots", "--format", "json",
+                    "--organism", "F", "-o", tmp_path / "json") == 0
+        report = json.loads((tmp_path / "json" / "analysis_report.json").read_text())
+        assert calls == ["F", "F"]
+        assert report["analysis_parameters"]["organism"] == "F"
+        assert [c["n_sequences"] for c in report["individual_clusters"]] == [2, 2]
+        assert [c["n_discarded"] for c in report["individual_clusters"]] == [1, 0]
+        assert report["global_statistics"]["total_sequences"] == 4
+
+    def test_the_text_report_says_what_orientation_left_out(self):
+        cluster = {"filename": "one.fasta", "n_sequences": 2, "n_distances": 1,
+                   "percentiles": {"P50": 0.0}}
+        totals = {"total_sequences": 2, "n_intra": 1, "n_inter": 0}
+        assert "Left out by orientation" not in format_analysis_report([cluster], totals, {})
+        assert "Left out by orientation" not in format_analysis_report([dict(cluster, n_discarded=0)], totals, {})
+        assert "  Left out by orientation: 3" in format_analysis_report([dict(cluster, n_discarded=3)], totals, {})

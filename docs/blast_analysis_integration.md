@@ -478,6 +478,17 @@ def interpret_result(result: dict) -> str:
 | "No sequences outside the query cluster; no nearest cluster" | `--nearest-cluster` with every sequence in the query cluster | None needed |
 | "No sequence outside the query cluster has usable distances to it; no nearest cluster" | `--nearest-cluster`, but every outside sequence lacks overlap with some member | May need to filter input |
 
+### Exit Status
+
+The `gaphack-blast` command exits 0 when it wrote a result, including a result with warnings,
+and 1 when it could not: no sequences in the input, contradictory thresholds, or SPOA not
+installed. Without SPOA it writes nothing and says so on stderr (before 0.8.0 it exited 0 with
+the query alone in its cluster and an "MSA alignment failed" warning).
+
+`BlastAnalyzer.analyze()` called from Python does not check for SPOA. An alignment that cannot
+be made, for whatever reason, gives a result with the "MSA alignment failed" warning, and the
+warning names a missing SPOA. Check `diagnostics.warnings` before using such a result.
+
 ## Comparison with BLAST Identity
 
 `gaphack-blast` identity differs from raw BLAST percent identity:
