@@ -147,11 +147,17 @@ candidate merges by smaller merge distance. Defaults to "auto" =
 0.750→0.867, label-pure), byte-identical partitions on every other labeled set.
 
 ### Default Thresholds of the Core Tools
-`gaphack` (both modes), `gaphack-blast` and the classes behind them default to `min_split` 0.01
-and `max_lump` 0.02 since 0.8.0 (`min_split` was 0.005). The value is written in five places
-(`cli.py`, `blast_cli.py`, `core.py`, `target_clustering.py`, `blast_analysis.py`);
-`tests/test_default_thresholds.py` keeps them in step. The README section "Default thresholds"
-has the evidence. For development:
+`gaphack` (both modes) and `gaphack-blast` take min-split and max-lump as whole mismatches at
+the median sequence length since 0.8.0: 6 and 12 on full ITS (0.7.x: fractions 0.005 and 0.02).
+`refine_thresholds.resolve_core_thresholds` is the one place the two counts live; `cli.py`,
+`blast_cli.py` and `BlastAnalyzer` go through it, with the same rule as gaphack-refine's
+`MismatchThresholds` (defaults scale with length outside 500-699 bp, explicit counts never
+do). The cutoff for a count sits just above it (`mismatch_threshold`), so full mode, which
+fast-merges strictly below `min_split`, and target mode, which merges at or below it, agree.
+`--min-split` / `--max-lump` are the deprecated fractions: if either is given both are
+fractions. `GapOptimizedClustering` and `TargetModeClustering` cluster a matrix and know no
+lengths, so they keep distances (defaults 0.01 / 0.02). `tests/test_default_thresholds.py`
+covers all of this. The README section "Default thresholds" has the evidence. For development:
 
 - **The thresholds and the homopolymer setting are a pair.** 0.005 was right at hp=1; at hp=6
   close pairs are about 2 mismatches farther apart, and 0.005 split species (17 ITS test groups,
@@ -162,23 +168,23 @@ has the evidence. For development:
   ceiling is real: on the kat/oly fixture the two species merge at min_split 9 mismatches with
   the default pairwise distances (10 with SPOA ones). Agreement with names (ARI) on large test groups keeps
   rising up to 10, so do not tune on ARI alone.
-- **Comparison differs by mode**: full mode fast-merges strictly below `min_split`, target
-  mode at or below it. A fraction therefore lands on different counts at nearby lengths, which
-  is why gaphack-refine uses whole mismatches. Fractions were kept here because 0.01 and a
-  count of 6 gave the same results on the test data (differences inside their intervals).
+- **Comparison differs by mode** for a fraction: full mode fast-merges strictly below
+  `min_split`, target mode at or below it, and a fraction lands on different counts at nearby
+  lengths. That is why every command now takes counts. 0.01 and a count of 6 gave the same
+  results on the test data (differences inside their intervals).
 - **gaphack-refine's min-split stays 4 mismatches**: it was tuned with its fallback cut at 8
   and the merge of gapless clusters, which the core tools do not have.
 - **Pairwise distances are the default of every tool since 2026-11-29** (`--distance affine`;
   `--distance spoa` for the earlier way). The thresholds above were chosen with SPOA distances
-  and kept: with the real command at 0.01 / 0.02, the 17 groups split 42 clades with pairwise
-  distances against 75 with SPOA (per-name F1 0.928 against 0.905); target mode on 480 pages
-  is level at percentile 95 (F1 0.903 both) and slightly ahead at 100 (0.912 against 0.900).
+  and kept: with the real command at 6 / 12 mismatches, the 17 groups split 42 clades with
+  pairwise distances against 71 with SPOA (per-name F1 0.928 against 0.905); target mode on
+  480 pages is level at percentile 95 (F1 0.899 both) and at 100 (0.906 against 0.902).
   The cost is about 2.3 ms per pair per core: a 100-hit page in `BlastAnalyzer` takes 3.5 s at
   the median and up to 14 s in one process, against 0.3 s with SPOA.
 - **Input order still matters a little in `gaphack`.** The distances are independent of it,
   but `core.py` breaks ties between equally good merges by position, and lattice distances tie
-  often: three input orders gave 42, 45 and 42 clades split, with 6 or 7 of 20 inputs ending
-  in a different partition (SPOA: 75, 78, 84). gaphack-refine avoids this by ordering every
+  often: three input orders gave 42, 44 and 41 clades split, with 4 or 5 of 20 inputs ending
+  in a different partition (SPOA: 64 to 78). gaphack-refine avoids this by ordering every
   choice by sequence content (`content_ranks`); `gaphack` does not yet. Clustering the input
   in content order would remove it.
 - The kat/oly numbers in the previous section were measured at `min_split` 0.005. At 0.01 the

@@ -1,12 +1,15 @@
-"""gaphack-refine's distance thresholds, as whole numbers of mismatches.
+"""Distance thresholds as whole numbers of mismatches, for every gapHACk command.
 
-Refinement distances are adjusted mismatches divided by the whole-set median length, so they
-fall on steps of 1/L. A fractional threshold lands on a different count at nearby lengths: 0.02
+Distances are adjusted mismatches divided by the median length of the run, so they fall on
+steps of 1/L. A fractional threshold lands on a different count at nearby lengths: 0.02
 allows 11 mismatches at a median of 582 bp but 12 at 600. Counts do not have that problem.
 
 A count does not scale with length, so the defaults are calibrated for full ITS. At median
 lengths outside that range the defaults scale with the length, which keeps the proportion they
 stand for. Counts given explicitly are always used as given.
+
+``MismatchThresholds`` holds gaphack-refine's five counts. ``resolve_core_thresholds`` gives
+the two of gaphack and gaphack-blast, whose defaults differ (min-split 6, not 4).
 """
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
@@ -38,6 +41,112 @@ def _default_count(count: int, length: int) -> int:
 
 class ThresholdError(ValueError):
     """Thresholds that cannot be used together. The message is for the user; no traceback needed."""
+
+
+# gaphack and gaphack-blast. Nothing follows their fast merge (gaphack-refine cuts gapless
+# neighborhoods at 8 and merges what no gap separates), so they want a higher min-split than
+# its 4: on 17 ITS test groups results were steady from 5 to 8, and two close species merged at 9
+CORE_DEFAULT_MIN_SPLIT = 6
+CORE_DEFAULT_MAX_LUMP = 12
+# The fractions these counts replaced. Used for a threshold left out when the other is given
+# as a fraction, so that a command written for the fractions runs as it did
+CORE_FRACTION_MIN_SPLIT = 0.01
+CORE_FRACTION_MAX_LUMP = 0.02
+
+
+@dataclass(frozen=True)
+class CoreThresholds:
+    """The two thresholds of gaphack and gaphack-blast for one run.
+
+    ``min_split`` and ``max_lump`` are the distances to give the clustering. From counts they
+    sit just above the count (``mismatch_threshold``), so full mode, which fast-merges strictly
+    below min-split, and target mode, which merges at or below it, both merge pairs of up to
+    that many mismatches. The count fields are None when the thresholds were given as fractions.
+    """
+    min_split: float
+    max_lump: float
+    length: Optional[int] = None
+    min_split_mismatches: Optional[int] = None
+    max_lump_mismatches: Optional[int] = None
+    scaled_defaults: bool = False
+
+    @property
+    def in_mismatches(self) -> bool:
+        return self.min_split_mismatches is not None
+
+    @property
+    def reported(self) -> Tuple[float, float]:
+        """(min_split, max_lump) as plain fractions of the length, for reports."""
+        if not self.in_mismatches:
+            return self.min_split, self.max_lump
+        return self.min_split_mismatches / self.length, self.max_lump_mismatches / self.length
+
+    def describe(self) -> str:
+        if not self.in_mismatches:
+            return f"min-split {self.min_split:g}, max-lump {self.max_lump:g} (fractions of the median length)"
+        return (f"min-split {self.min_split_mismatches} mismatches, max-lump {self.max_lump_mismatches} "
+                f"mismatches, at a median length of {self.length} bp")
+
+
+def core_threshold_mode(min_split_mismatches: Optional[int] = None,
+                        max_lump_mismatches: Optional[int] = None,
+                        min_split: Optional[float] = None,
+                        max_lump: Optional[float] = None) -> str:
+    """"mismatches" or "fractions", checking what can be checked before the length is known."""
+    counts = (min_split_mismatches, max_lump_mismatches)
+    if min_split is None and max_lump is None:
+        for name, value in zip(("min-split", "max-lump"), counts):
+            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+                raise ThresholdError(f"{name} must be a whole number of mismatches >= 0, got {value!r}")
+        if None not in counts and min_split_mismatches >= max_lump_mismatches:
+            raise ThresholdError(f"min-split ({min_split_mismatches} mismatches) must be below max-lump "
+                                 f"({max_lump_mismatches} mismatches)")
+        return "mismatches"
+    if any(value is not None for value in counts):
+        raise ThresholdError("Give the thresholds as whole mismatches (min-split-mismatches, "
+                             "max-lump-mismatches) or as fractions (min-split, max-lump), not both")
+    return "fractions"
+
+
+def resolve_core_thresholds(length: int, min_split_mismatches: Optional[int] = None,
+                            max_lump_mismatches: Optional[int] = None,
+                            min_split: Optional[float] = None,
+                            max_lump: Optional[float] = None) -> CoreThresholds:
+    """The thresholds of gaphack and gaphack-blast for a run whose median length is ``length``.
+
+    In whole mismatches by default: 6 and 12 on full ITS, scaled with the length elsewhere,
+    and counts given are used as given. ``min_split`` and ``max_lump`` are the earlier
+    fractions of the median length, still accepted: if either is given both thresholds are
+    fractions, the other at its earlier default (0.01, 0.02), and no count may be given.
+    """
+    if core_threshold_mode(min_split_mismatches, max_lump_mismatches, min_split, max_lump) == "fractions":
+        low = CORE_FRACTION_MIN_SPLIT if min_split is None else min_split
+        high = CORE_FRACTION_MAX_LUMP if max_lump is None else max_lump
+        if low < 0 or high <= 0 or low >= high:
+            raise ThresholdError(f"min_split must be less than max_lump (got min_split {low:g}, "
+                                 f"max_lump {high:g}). The default min_split is "
+                                 f"{CORE_FRACTION_MIN_SPLIT:g}, so give a smaller one together with a "
+                                 f"max_lump at or below it.")
+        return CoreThresholds(low, high, length)
+    low = (_default_count(CORE_DEFAULT_MIN_SPLIT, length) if min_split_mismatches is None
+           else min_split_mismatches)
+    high = (_default_count(CORE_DEFAULT_MAX_LUMP, length) if max_lump_mismatches is None
+            else max_lump_mismatches)
+    # Both defaults scaled to a very short length can meet (0 and 0 at 17 bp): the run is then
+    # a plain cut at that count, which is what the proportion stands for there
+    both_default = min_split_mismatches is None and max_lump_mismatches is None
+    if low > high or (low == high and not both_default):
+        raise ThresholdError(f"min-split ({low} mismatches) must be below max-lump ({high} mismatches) "
+                             f"at a median length of {length} bp")
+    uses_default = min_split_mismatches is None or max_lump_mismatches is None
+    in_range = FULL_ITS_LENGTHS[0] <= length <= FULL_ITS_LENGTHS[1]
+    return CoreThresholds(mismatch_threshold(low, length), mismatch_threshold(high, length), length,
+                          low, high, scaled_defaults=uses_default and not in_range)
+
+
+SCALED_DEFAULTS_WARNING = ("Median length {length} bp is outside the full-ITS range the default "
+                           "thresholds are set for, so they were scaled with length. Set the "
+                           "mismatch counts for this locus explicitly.")
 
 
 @dataclass(frozen=True)

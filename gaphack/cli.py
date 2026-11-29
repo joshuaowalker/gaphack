@@ -80,17 +80,35 @@ Examples:
     
     # Algorithm parameters
     parser.add_argument(
+        '--min-split-mismatches',
+        type=int,
+        default=None,
+        metavar='N',
+        help='Sequences and clusters up to this many mismatches apart are lumped together (default: 6 on full ITS). A whole number of mismatches at the median '
+             'sequence length. The default is for medians of 500 to 699 bp and is scaled with '
+             'the length elsewhere; a number given is used as given'
+    )
+    parser.add_argument(
+        '--max-lump-mismatches',
+        type=int,
+        default=None,
+        metavar='N',
+        help='Clusters more than this many mismatches apart are kept split (default: 12 on full ITS)'
+    )
+    parser.add_argument(
         '--min-split',
         type=float,
-        default=0.01,
-        help='Minimum distance to split clusters (sequences closer than this are lumped together, '
-             'default: 0.01, about 6 mismatches on full ITS; 0.005 before 0.8.0)'
+        default=None,
+        metavar='FRACTION',
+        help='Deprecated: min-split as a fraction of the median length (0.01 before these were '
+             'counts). With this or --max-lump both thresholds are fractions, and no count may be given'
     )
     parser.add_argument(
         '--max-lump',
         type=float,
-        default=0.02,
-        help='Maximum distance to lump clusters (sequences farther than this are kept split, default: 0.02)'
+        default=None,
+        metavar='FRACTION',
+        help='Deprecated: max-lump as a fraction of the median length (0.02 before these were counts)'
     )
     parser.add_argument(
         '--target-percentile',
@@ -220,11 +238,23 @@ Examples:
                      "Local gap uses hardcoded multi-percentile calculation [90, 95, 100].")
         sys.exit(1)
 
-    if args.min_split < 0 or args.max_lump <= 0 or args.min_split >= args.max_lump:
-        logging.error(f"Error: --min-split ({args.min_split:g}) must be >= 0 and strictly less than "
-                      f"--max-lump ({args.max_lump:g}, which must be > 0). The default --min-split is "
-                      f"0.01, so give a smaller one together with a --max-lump at or below it.")
+    # What can be said about the thresholds before the median length is known
+    from .refine_thresholds import (CORE_FRACTION_MAX_LUMP, CORE_FRACTION_MIN_SPLIT, SCALED_DEFAULTS_WARNING,
+                                    ThresholdError, core_threshold_mode, resolve_core_thresholds)
+    try:
+        threshold_mode = core_threshold_mode(args.min_split_mismatches, args.max_lump_mismatches,
+                                             args.min_split, args.max_lump)
+    except ThresholdError as e:
+        logging.error(f"Error: {e} (--min-split-mismatches, --max-lump-mismatches, --min-split, --max-lump)")
         sys.exit(1)
+    if threshold_mode == "fractions":
+        low = CORE_FRACTION_MIN_SPLIT if args.min_split is None else args.min_split
+        high = CORE_FRACTION_MAX_LUMP if args.max_lump is None else args.max_lump
+        if low < 0 or high <= 0 or low >= high:
+            logging.error(f"Error: --min-split ({low:g}) must be >= 0 and strictly less than "
+                          f"--max-lump ({high:g}, which must be > 0). The default --min-split is "
+                          f"0.01, so give a smaller one together with a --max-lump at or below it.")
+            sys.exit(1)
 
     try:
         # Validate input files
@@ -294,6 +324,32 @@ Examples:
         if len(input_paths) > 1:
             logging.info(f"Total: {len(sequences)} sequences from {len(input_paths)} files")
 
+        def resolve_thresholds():
+            """The thresholds at the median length the distances are divided by; called once the
+            sequences are final (after orientation) and before anything is aligned."""
+            median_length = int(np.median([len(s) for s in sequences]))
+            try:
+                resolved = resolve_core_thresholds(median_length, args.min_split_mismatches,
+                                                   args.max_lump_mismatches, args.min_split, args.max_lump)
+            except ThresholdError as e:
+                logging.error(f"Error: {e}")
+                sys.exit(1)
+            if resolved.scaled_defaults:
+                logging.warning(SCALED_DEFAULTS_WARNING.format(length=median_length))
+            if threshold_mode == "fractions":
+                logging.warning(f"--min-split and --max-lump take fractions of the median length and are "
+                                f"deprecated: use --min-split-mismatches and --max-lump-mismatches "
+                                f"(defaults 6 and 12). At this input's median length of {median_length} bp, "
+                                f"{resolved.min_split:g} and {resolved.max_lump:g} are "
+                                f"{resolved.min_split * median_length:.1f} and "
+                                f"{resolved.max_lump * median_length:.1f} mismatches.")
+            logging.info(f"Thresholds: {resolved.describe()}")
+            if args.distance_matrix and resolved.in_mismatches:
+                logging.info(f"The matrix is taken to hold mismatches divided by that length: its cutoffs "
+                             f"are {resolved.min_split:.6f} and {resolved.max_lump:.6f}. For other "
+                             f"distances give --min-split and --max-lump.")
+            return resolved
+
         if args.distance_matrix:
             logging.info(f"Loading distance matrix from {args.distance_matrix}")
             distance_matrix = np.atleast_2d(np.loadtxt(args.distance_matrix, delimiter=','))
@@ -313,6 +369,7 @@ Examples:
                 # be theirs. Nothing is aligned here, so the strand does not matter either
                 logging.warning("--organism is ignored with --distance-matrix: the distances are "
                                 "already computed, so no sequence is oriented or left out")
+            thresholds = resolve_thresholds()
         else:
             # Validate sequences
             is_valid, errors = validate_sequences(sequences)
@@ -332,6 +389,8 @@ Examples:
                 if not sequences:
                     logging.error("No sequences remaining after orientation filtering")
                     sys.exit(1)
+
+            thresholds = resolve_thresholds()
 
             # Conditional distance calculation - only full matrix for non-target mode
             if not args.target:
@@ -380,8 +439,8 @@ Examples:
             # Target mode clustering with MSA-based distance calculation
             logging.info("Running target mode clustering...")
             clustering = TargetModeClustering(
-                min_split=args.min_split,
-                max_lump=args.max_lump,
+                min_split=thresholds.min_split,
+                max_lump=thresholds.max_lump,
                 target_percentile=args.target_percentile,
             )
 
@@ -435,8 +494,8 @@ Examples:
             # distance where the matrix allows it: the same result, far faster. The local gap
             # runs through GapOptimizedClustering unchanged.
             clustering = HistogramGapClustering(
-                min_split=args.min_split,
-                max_lump=args.max_lump,
+                min_split=thresholds.min_split,
+                max_lump=thresholds.max_lump,
                 target_percentile=args.target_percentile,
                 num_threads=args.threads,
                 gap_method=args.gap_method,

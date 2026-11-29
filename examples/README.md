@@ -56,10 +56,10 @@ This will create:
 Experiment with different clustering parameters:
 
 ```bash
-# Other thresholds (the defaults are --min-split 0.01 --max-lump 0.02)
+# Other thresholds, in whole mismatches (the defaults are 6 and 12)
 gaphack examples/data/collybia_nuda_test.fasta \
-    --min-split 0.005 \
-    --max-lump 0.03 \
+    --min-split-mismatches 3 \
+    --max-lump-mismatches 18 \
     -o custom_clusters
 
 # Target a different percentile for gap optimization (a setting of the global gap method)

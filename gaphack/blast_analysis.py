@@ -207,6 +207,11 @@ class BlastAnalysisResult:
     # How pairs were aligned: "affine" (each pair on its own) or "spoa" (one alignment of all)
     distance_method: str = "affine"
 
+    # The thresholds in whole mismatches at normalization_length (None: they were given as
+    # fractions). min_split and max_lump above are then these counts divided by that length.
+    min_split_mismatches: Optional[int] = None
+    max_lump_mismatches: Optional[int] = None
+
     # Nearest cluster (only when requested; None if none could be formed)
     nearest_cluster_requested: bool = False
     nearest_cluster: Optional[NearestClusterResult] = None
@@ -251,6 +256,8 @@ class BlastAnalysisResult:
                 "method": self.method,
                 "min_split": self.min_split,
                 "max_lump": self.max_lump,
+                "min_split_mismatches": self.min_split_mismatches,
+                "max_lump_mismatches": self.max_lump_mismatches,
                 "target_percentile": self.target_percentile,
                 "normalization_length": self.normalization_length,
                 "distance_method": self.distance_method,
@@ -355,20 +362,31 @@ class BlastAnalyzer:
     """
 
     def __init__(self,
-                 min_split: float = 0.01,
-                 max_lump: float = 0.02,
+                 min_split: Optional[float] = None,
+                 max_lump: Optional[float] = None,
                  target_percentile: int = 95,
                  show_progress: bool = True,
                  find_nearest_cluster: bool = False,
                  hp_normalize_min_length: int = 6,
-                 distance_method: str = "affine"):
+                 distance_method: str = "affine",
+                 min_split_mismatches: Optional[int] = None,
+                 max_lump_mismatches: Optional[int] = None):
         """
         Initialize the BLAST analyzer.
 
+        The two thresholds are whole numbers of mismatches by default, applied at the median
+        length of the sequences analyzed: 6 and 12 on full ITS (medians of 500 to 699 bp),
+        scaled with the length elsewhere. Counts given are used as given.
+
         Args:
-            min_split: Minimum distance to split clusters (sequences closer are lumped;
-                default 0.01, was 0.005 before 0.8.0)
-            max_lump: Maximum distance to lump clusters (sequences farther are split)
+            min_split: Deprecated: the minimum distance to split clusters as a fraction of the
+                median length. If this or max_lump is given, both thresholds are fractions (the
+                other at its earlier default, 0.01 and 0.02) and no count may be given.
+            max_lump: Deprecated: the maximum distance to lump clusters, as a fraction
+            min_split_mismatches: Sequences up to this many mismatches from the query's cluster
+                always join it (default 6 on full ITS)
+            max_lump_mismatches: Sequences more than this many mismatches away never join it
+                (default 12 on full ITS)
             target_percentile: Percentile for linkage and gap optimization
                 (default: 95, as in gaphack --target; 100 is complete linkage, the default
                 before 0.8.0)
@@ -384,19 +402,23 @@ class BlastAnalyzer:
                 did: several times faster on a page of hits, but dependent on input order.
 
         Raises:
-            ValueError: If min_split or max_lump are negative, if min_split >= max_lump,
-                if target_percentile is not in 1-100, or if distance_method is not one of the two
+            ValueError: If the thresholds are negative, contradict each other or mix counts
+                with fractions, if target_percentile is not in 1-100, or if distance_method is
+                not one of the two
         """
         from .utils import check_distance_method
+        from .refine_thresholds import core_threshold_mode, resolve_core_thresholds
         self.distance_method = check_distance_method(distance_method)
-        if min_split < 0:
+        if min_split is not None and min_split < 0:
             raise ValueError("min_split must be non-negative")
-        if max_lump < 0:
+        if max_lump is not None and max_lump < 0:
             raise ValueError("max_lump must be non-negative")
-        if min_split >= max_lump:
-            raise ValueError(f"min_split must be less than max_lump (got min_split {min_split:g}, "
-                             f"max_lump {max_lump:g}). The default min_split is 0.01, so give a "
-                             "smaller one together with a max_lump at or below it.")
+        # Whatever does not need the median length is checked here, not at analyze()
+        if core_threshold_mode(min_split_mismatches, max_lump_mismatches, min_split, max_lump) == "fractions":
+            fractions = resolve_core_thresholds(600, min_split=min_split, max_lump=max_lump)
+            min_split, max_lump = fractions.min_split, fractions.max_lump
+        self.min_split_mismatches = min_split_mismatches
+        self.max_lump_mismatches = max_lump_mismatches
         if not 1 <= target_percentile <= 100:
             raise ValueError("target_percentile must be between 1 and 100")
 
@@ -406,6 +428,29 @@ class BlastAnalyzer:
         self.show_progress = show_progress
         self.find_nearest_cluster = find_nearest_cluster
         self.hp_normalize_min_length = hp_normalize_min_length
+
+    def _reported_thresholds(self, length: int):
+        """(min_split, max_lump, the two counts) for a result that analyzed nothing."""
+        from .refine_thresholds import resolve_core_thresholds
+        try:
+            thresholds = resolve_core_thresholds(max(length, 1), self.min_split_mismatches,
+                                                 self.max_lump_mismatches, self.min_split, self.max_lump)
+        except ValueError:
+            return None, None, self.min_split_mismatches, self.max_lump_mismatches
+        return (*thresholds.reported, thresholds.min_split_mismatches, thresholds.max_lump_mismatches)
+
+    def thresholds_for(self, length: int):
+        """The two thresholds for sequences of this median length (a CoreThresholds).
+
+        Raises ValueError if they contradict each other at this length, which only default
+        counts scaled to an unusual length can make them do.
+        """
+        from .refine_thresholds import SCALED_DEFAULTS_WARNING, resolve_core_thresholds
+        thresholds = resolve_core_thresholds(length, self.min_split_mismatches, self.max_lump_mismatches,
+                                             self.min_split, self.max_lump)
+        if thresholds.scaled_defaults:
+            logger.warning(SCALED_DEFAULTS_WARNING.format(length=length))
+        return thresholds
 
     def analyze(self,
                 sequences: List[str],
@@ -443,11 +488,13 @@ class BlastAnalyzer:
                 logger.error(f"MSA alignment failed: {e}")
                 return self._create_alignment_error_result(sequences, headers, str(e))
 
+        thresholds = self.thresholds_for(distance_provider.normalization_length)
+
         # Run target mode clustering with query as seed
-        logger.info("Running target mode clustering...")
+        logger.info(f"Running target mode clustering ({thresholds.describe()})...")
         clustering = TargetModeClustering(
-            min_split=self.min_split,
-            max_lump=self.max_lump,
+            min_split=thresholds.min_split,
+            max_lump=thresholds.max_lump,
             target_percentile=self.target_percentile,
             show_progress=self.show_progress
         )
@@ -509,7 +556,7 @@ class BlastAnalyzer:
         if self.find_nearest_cluster:
             nearest = self._analyze_nearest_cluster(
                 distance_provider, sequences, headers, sorted(query_cluster_set),
-                sorted(remaining_set), warnings
+                sorted(remaining_set), warnings, thresholds
             )
             nearest_members = set(nearest.member_indices) if nearest else None
             for seq_result in sequence_results:
@@ -556,8 +603,10 @@ class BlastAnalyzer:
             nearest_non_member_identity=gap_metrics['nearest_non_member_identity'],
             sequences=sequence_results,
             method="gap-optimized-target-clustering",
-            min_split=self.min_split,
-            max_lump=self.max_lump,
+            min_split=thresholds.reported[0],
+            max_lump=thresholds.reported[1],
+            min_split_mismatches=thresholds.min_split_mismatches,
+            max_lump_mismatches=thresholds.max_lump_mismatches,
             normalization_length=distance_provider.normalization_length,
             distance_metric="MycoBLAST-adjusted (homopolymer-normalized, indel-normalized)",
             warnings=warnings,
@@ -608,7 +657,7 @@ class BlastAnalyzer:
                                  headers: List[str],
                                  query_cluster: List[int],
                                  outsiders: List[int],
-                                 warnings: List[str]) -> Optional[NearestClusterResult]:
+                                 warnings: List[str], thresholds) -> Optional[NearestClusterResult]:
         """Grow the cluster nearest to the query cluster and compare the two.
 
         Returns None (with a warning) when there is no sequence outside the query cluster,
@@ -627,8 +676,8 @@ class BlastAnalyzer:
         logger.info("Running target mode clustering for the nearest cluster...")
         subset = SubsetDistanceProvider(distance_provider, outsiders)
         clustering = TargetModeClustering(
-            min_split=self.min_split,
-            max_lump=self.max_lump,
+            min_split=thresholds.min_split,
+            max_lump=thresholds.max_lump,
             target_percentile=self.target_percentile,
             show_progress=self.show_progress
         )
@@ -937,8 +986,10 @@ class BlastAnalyzer:
             nearest_non_member_identity=None,
             sequences=sequence_results,
             method="gap-optimized-target-clustering",
-            min_split=self.min_split,
-            max_lump=self.max_lump,
+            min_split=self._reported_thresholds(query_length)[0],
+            max_lump=self._reported_thresholds(query_length)[1],
+            min_split_mismatches=self._reported_thresholds(query_length)[2],
+            max_lump_mismatches=self._reported_thresholds(query_length)[3],
             normalization_length=query_length,
             distance_metric="MycoBLAST-adjusted (homopolymer-normalized, indel-normalized)",
             warnings=["Insufficient data - need at least 2 sequences for analysis"],
@@ -980,8 +1031,10 @@ class BlastAnalyzer:
             nearest_non_member_identity=None,
             sequences=sequence_results,
             method="gap-optimized-target-clustering",
-            min_split=self.min_split,
-            max_lump=self.max_lump,
+            min_split=self._reported_thresholds(query_length)[0],
+            max_lump=self._reported_thresholds(query_length)[1],
+            min_split_mismatches=self._reported_thresholds(query_length)[2],
+            max_lump_mismatches=self._reported_thresholds(query_length)[3],
             normalization_length=query_length,
             distance_metric="MycoBLAST-adjusted (homopolymer-normalized, indel-normalized)",
             warnings=[f"MSA alignment failed: {error_msg}"],
@@ -1053,8 +1106,12 @@ def format_text_output(result: BlastAnalysisResult) -> str:
     lines.append("Diagnostics")
     lines.append("-" * 40)
     lines.append(f"Method: {result.method}")
-    lines.append(f"min_split: {result.min_split}")
-    lines.append(f"max_lump: {result.max_lump}")
+    if result.min_split_mismatches is not None:
+        lines.append(f"min_split: {result.min_split_mismatches} mismatches ({result.min_split:.5f})")
+        lines.append(f"max_lump: {result.max_lump_mismatches} mismatches ({result.max_lump:.5f})")
+    else:
+        lines.append(f"min_split: {result.min_split}")
+        lines.append(f"max_lump: {result.max_lump}")
     if result.target_percentile is not None:
         lines.append(f"target_percentile: {result.target_percentile}")
     lines.append(f"Normalization length: {result.normalization_length} bp")

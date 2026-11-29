@@ -6,7 +6,7 @@ A Python package for DNA barcode clustering that optimizes for the barcode gap b
 
 gapHACk implements a two-phase clustering algorithm designed for DNA barcoding applications:
 
-1. **Phase 1**: Fast greedy lumping below the min-split threshold (default 1% distance)
+1. **Phase 1**: Fast greedy lumping up to the min-split threshold (default 6 mismatches on full ITS, about 1%)
 2. **Phase 2**: Gap-aware optimization using gap-based heuristic to find optimal clustering
 
 The algorithm focuses on maximizing the "barcode gap" - the separation between intra-species and inter-species distances at a specified percentile (default P95) to handle outliers robustly.
@@ -231,8 +231,8 @@ With custom parameters:
 ```bash
 # Local gap with custom thresholds and parsimony
 gaphack input.fasta \
-    --min-split 0.003 \
-    --max-lump 0.03 \
+    --min-split-mismatches 4 \
+    --max-lump-mismatches 16 \
     --alpha 0.5 \
     --export-metrics gap_analysis.json \
     --threads 8 \
@@ -261,7 +261,7 @@ gaphack input.fasta --target seeds.fasta -o target_results
 
 Target mode focuses on growing one cluster from the provided seed sequences, making it suitable for cases where you want to extract sequences similar to specific targets without attempting to cluster all remaining sequences.
 
-The cluster grows one sequence at a time, closest first, up to `--max-lump`. The result is the size with the widest gap among those that include every merge made within `--min-split`: sequences that close to the cluster always join it.
+The cluster grows one sequence at a time, closest first, up to `--max-lump-mismatches`. The result is the size with the widest gap among those that include every merge made within `--min-split-mismatches`: sequences that close to the cluster always join it.
 
 ### Iterative Refinement (`gaphack-refine`)
 
@@ -306,7 +306,7 @@ gaphack-refine sets its distance thresholds as whole numbers of mismatches, beca
 
 These defaults are for full ITS (median lengths of 500 to 699 bp). At other median lengths they scale with length and a warning asks you to set counts for that locus. Counts you give are used as they are. `--set-aside-partials` applies the max-lump threshold as a proportion, because a partial's distances are measured over its own overlap.
 
-These options replace `--min-split` and `--max-lump` in gaphack-refine. `--close-threshold` still works but is deprecated: it is rounded to mismatches at the median length and is never below `--max-lump-mismatches`. The other gapHACk tools still use fractions. Their default `--min-split` of 0.01 is about 6 mismatches on full ITS (see [Default thresholds](#default-thresholds)). gaphack-refine's default is lower, 4, because it was tuned together with its later stages, such as the cut at 8 mismatches described below, which the other tools do not have.
+These options replace `--min-split` and `--max-lump` in gaphack-refine. `--close-threshold` still works but is deprecated: it is rounded to mismatches at the median length and is never below `--max-lump-mismatches`. `gaphack` and `gaphack-blast` set their two thresholds the same way, with a default min-split of 6 (see [Default thresholds](#default-thresholds)). gaphack-refine's default is lower, 4, because it was tuned together with its later stages, such as the cut at 8 mismatches described below, which the other tools do not have.
 
 ##### Neighborhoods Without a Barcode Gap
 
@@ -503,7 +503,8 @@ For detailed field documentation and integration patterns, see [docs/blast_analy
 #### Basic Usage
 
 ```python
-from gaphack import GapOptimizedClustering
+import numpy as np
+from gaphack import GapOptimizedClustering, resolve_core_thresholds
 from gaphack import load_sequences_from_fasta, calculate_distance_matrix
 
 # Load sequences
@@ -515,10 +516,14 @@ sequences, headers, _ = load_sequences_from_fasta("input.fasta")
 # processes need on macOS and Windows. distance_method="spoa" gives the faster SPOA distances.
 distance_matrix = calculate_distance_matrix(sequences)
 
+# The thresholds of the gaphack command: 6 and 12 mismatches at the median length, as the
+# distances that implement them (resolve_core_thresholds(length, 4, 16) for other counts)
+thresholds = resolve_core_thresholds(int(np.median([len(s) for s in sequences])))
+
 # Initialize clustering with custom parameters
 clustering = GapOptimizedClustering(
-    min_split=0.01,          # 1% minimum distance to split clusters
-    max_lump=0.02,           # 2% maximum distance to lump clusters
+    min_split=thresholds.min_split,   # sequences up to 6 mismatches apart are lumped
+    max_lump=thresholds.max_lump,     # clusters more than 12 mismatches apart stay split
     gap_method='local',      # Use local gap (default)
     alpha=0.5,               # Moderate parsimony (0.0=no penalty, 1.0=strong penalty)
     num_threads=None,        # Auto-detect cores (default), 0 for single-process
@@ -612,22 +617,22 @@ Releases before 0.8.0 ignored every homopolymer length difference, which is `--h
 Every command aligns each pair of sequences on its own by default (`--distance affine`): an affine-gap pairwise alignment with free end gaps, scored as above. A distance is the number of adjusted mismatches divided by the median length of the sequences in the run.
 
 - **A pair's mismatches depend only on the two sequences.** They are the same in `gaphack`, `gaphack-blast`, `gaphack-analyze` and `gaphack-refine`, whatever else is in the input and in whatever order
-- **Distances do not depend on input order.** The clusters still can, a little: where two merges are equally good, `gaphack` takes the one it meets first in the input. The 17 test groups described under [Default thresholds](#default-thresholds) split 42, 45 and 42 well-supported clades in three input orders
+- **Distances do not depend on input order.** The clusters still can, a little: where two merges are equally good, `gaphack` takes the one it meets first in the input. The 17 test groups described under [Default thresholds](#default-thresholds) split 42, 44 and 41 well-supported clades in three input orders
 - **No external program is needed**
 - **It costs time.** A pair of full ITS sequences takes about 2.3 ms on one core. `gaphack` and `gaphack-analyze` align every pair, on all cores (`-t`). `gaphack --target` and `gaphack-blast` align only the pairs the growing cluster needs, about half the pairs of a page of BLAST hits; `gaphack-blast` does it in one process
 
 `--distance spoa`, on any of the commands, reads all distances from one SPOA multiple sequence alignment of the input instead, as every release before 0.8.0 did (`gaphack-refine` makes one alignment per scope):
 
 - **Much faster**: for 500 ITS sequences SPOA took about 9 seconds, against about 290 core-seconds for all the pairs
-- **A pair's distance depends on the other sequences and on input order**: SPOA adds sequences one at a time. The same 17 test groups split 75, 78 and 84 well-supported clades in three input orders
+- **A pair's distance depends on the other sequences and on input order**: SPOA adds sequences one at a time. The same 17 test groups split between 64 and 78 well-supported clades in three input orders
 - **SPOA must be installed**, and if it fails the run stops with an error
 
 What this means for each command:
 
 | Command | Clusters, pairwise against SPOA | Time, pairwise against SPOA |
 |---|---|---|
-| `gaphack` | Fewer well-supported clades split (42 against 75), better agreement with curated names (per-name F1 0.928 against 0.905) | 500 sequences on 18 cores: 50 s against 32 s (26 s against 9 s with `--gap-method global`) |
-| `gaphack --target`, `gaphack-blast` | Equal at the default `--target-percentile 95` (F1 0.903 both); slightly better at 100 (0.912 against 0.900) | A page of 50 hits: 1.5 s against 0.1 s. 100 hits: 3.5 s, up to 14 s, against 0.3 s |
+| `gaphack` | Fewer well-supported clades split (42 against 71), better agreement with curated names (per-name F1 0.928 against 0.905) | 500 sequences on 18 cores: 50 s against 32 s (26 s against 9 s with `--gap-method global`) |
+| `gaphack --target`, `gaphack-blast` | Equal at the default `--target-percentile 95` (F1 0.899 both); level at 100 too (0.906 against 0.902) | A page of 50 hits: 1.5 s against 0.1 s. 100 hits: 3.5 s, up to 14 s, against 0.3 s |
 | `gaphack-analyze` | The distances of the clusters it reports on, if they were made with the defaults | The same 500 sequences in 37 clusters: 32 s against 10 s |
 | `gaphack-refine` | See [Context-free Distances](#context-free-distances) | Only the pairs it needs are aligned, and `--distance-cache` keeps them |
 
@@ -660,8 +665,9 @@ This approach is useful for:
 
 ### Algorithm Parameters
 
-- `min_split` (default: 0.01): Minimum distance to split clusters. Sequences closer than this are lumped together (assumed intraspecific). See [Default thresholds](#default-thresholds) for why it is 1%.
-- `max_lump` (default: 0.02): Maximum distance to lump clusters. Sequences farther than this are kept split (assumed interspecific).
+- `--min-split-mismatches` (default: 6 on full ITS): Sequences and clusters up to this many mismatches apart are lumped together (assumed intraspecific). See [Default thresholds](#default-thresholds) for why it is 6.
+- `--max-lump-mismatches` (default: 12 on full ITS): Clusters more than this many mismatches apart are kept split (assumed interspecific).
+- `min_split`, `max_lump` (library classes; defaults 0.01 and 0.02): the same two thresholds as distances, for `GapOptimizedClustering` and `TargetModeClustering`, which cluster a distance matrix and know no lengths. `resolve_core_thresholds(length)` gives the distances for the commands' counts. On the command line `--min-split` and `--max-lump` take such fractions and are deprecated.
 - `gap_method` (default: 'local'): Gap calculation method - 'local' (recommended) or 'global' (for literature comparison). The global gap is computed from counts of each distinct distance, which is far faster than the local gap on inputs of several hundred sequences and gives the same result as before.
 - `alpha` (default: 0.0): Parsimony parameter for local gap method. Controls cluster count preference (0.0=maximize total gap, 1.0=mean gap per cluster).
 - `target_percentile` (default: 95): Which percentile to use for gap optimization. In target mode (`--target`) it is the percentile for linkage and gap; in full clustering it is only used with the global gap method.
@@ -834,12 +840,12 @@ The `target_percentile` parameter (default: 95) determines which percentile gap 
 
 **Phase 1: Fast Greedy Merging**
 1. Start with each sequence as its own cluster
-2. Merge all clusters with distances below `min_split` (default: 0.01 or 1%)
+2. Merge all clusters up to `min_split` apart (default: 6 mismatches, about 1% of full ITS)
 3. No gap calculation needed - assumes these are all intraspecific variation
 4. Provides rapid initial clustering of clearly related sequences
 
 **Phase 2: Gap-Optimized Merging**
-Between `min_split` and `max_lump` (default: 0.02 or 2%):
+Between `min_split` and `max_lump` (default: 12 mismatches, about 2%):
 1. **Merge evaluation**: For each potential cluster merge, calculate the resulting gap metrics
 2. **Percentile linkage**: Use a high percentile (the 95th by default) of the pairwise distances between clusters for merge decisions - more conservative than average linkage
 3. **Gap tracking**: Monitor the `target_percentile` gap size and record the configuration with the best gap
@@ -857,28 +863,37 @@ Between `min_split` and `max_lump` (default: 0.02 or 2%):
 
 #### Default thresholds
 
-`gaphack` (full and target mode) and `gaphack-blast` default to `--min-split 0.01` and `--max-lump 0.02`. On full ITS, about 600 bp, that is 6 and 12 mismatches.
+`gaphack` (full and target mode) and `gaphack-blast` take two thresholds, as whole numbers of mismatches at the median sequence length:
 
-Before 0.8.0 the default `--min-split` was 0.005. That value suited the earlier distance measure, which ignored every difference in homopolymer length. Since 0.8.0 a length difference in a homopolymer run shorter than 6 counts as a mismatch (`--hp-normalize-min-length`, default 6), so the same two sequences are now farther apart. Among close pairs in our ITS test data the difference is about 2 mismatches: pairs that were 3 mismatches apart now average 4.3, and pairs that were 12 apart average 16. With `--min-split` left at 0.005, the fast merge stopped too early and species were split.
+| Option | Default | Meaning |
+|---|---|---|
+| `--min-split-mismatches` | 6 | Sequences and clusters up to this many mismatches apart are always merged |
+| `--max-lump-mismatches` | 12 | Clusters more than this many mismatches apart are never merged |
+
+These defaults are for full ITS (median lengths of 500 to 699 bp). At other median lengths they scale with the length, and a warning asks you to set counts for that locus. Counts you give are used as they are. gaphack-refine sets its thresholds the same way; its min-split is 4 (see [Thresholds in Mismatches](#thresholds-in-mismatches)).
+
+Releases before 0.8.0 took fractions of the median length instead (`--min-split 0.005 --max-lump 0.02`). A distance is a number of mismatches divided by that length, so a fraction means different counts at nearby lengths: 0.01 is 5 mismatches at a median of 582 bp and 6 at 600. Full mode also merged strictly below the fraction and target mode at or below it, so the same number meant one mismatch less in one than in the other. From counts, both merge pairs of up to that many mismatches. `--min-split` and `--max-lump` still work and are deprecated: if either is given both thresholds are fractions, the other at 0.01 or 0.02, and the run says how many mismatches they come to.
+
+In 0.7.x the default `--min-split` was 0.005, about 3 mismatches. That value suited the earlier distance measure, which ignored every difference in homopolymer length. Since 0.8.0 a length difference in a homopolymer run shorter than 6 counts as a mismatch (`--hp-normalize-min-length`, default 6), so the same two sequences are now farther apart. Among close pairs in our ITS test data the difference is about 2 mismatches: pairs that were 3 mismatches apart now average 4.3, and pairs that were 12 apart average 16. With `--min-split` left at 0.005, the fast merge stopped too early and species were split.
 
 The new default comes from a sweep of both thresholds at the new homopolymer setting, compared with release 0.7.2. The last two columns are 0.8.0 at its default thresholds, with the two ways of aligning (see [How Pairs Are Aligned](#how-pairs-are-aligned)):
 
 | | 0.7.2 | 0.8.0 with `--distance spoa` | 0.8.0 (default) |
 |---|---|---|---|
-| Full mode: well-supported supertree clades split | 127 | 75 | 42 |
+| Full mode: well-supported supertree clades split | 127 | 71 | 42 |
 | Full mode: agreement with curated names (mean per-name F1) | 0.894 | 0.905 | 0.928 |
-| Target mode, `--target-percentile 95`: F1 against the query's curated name | 0.882 | 0.903 | 0.903 |
-| Target mode, `--target-percentile 100`: F1 against the query's curated name | 0.880 | 0.900 | 0.912 |
+| Target mode, `--target-percentile 95` (the default): F1 against the query's curated name | 0.882 | 0.899 | 0.899 |
+| Target mode, `--target-percentile 100`: F1 against the query's curated name | 0.880 | 0.902 | 0.906 |
 
-- **Full mode** (local gap) was run on 17 groups of 161 to 438 ITS sequences, 4,795 in all, from Russulaceae, Polyporales, Mycenaceae and Cortinariaceae. Each group is a whole clade of a supertree of the same sequences, so every finer clade lies inside one group; fewer clades split is better. With `--min-split` left at 0.005, the same groups split 224 clades with SPOA distances and 136 with pairwise ones.
+- **Full mode** (local gap) was run on 17 groups of 161 to 438 ITS sequences, 4,795 in all, from Russulaceae, Polyporales, Mycenaceae and Cortinariaceae. Each group is a whole clade of a supertree of the same sequences, so every finer clade lies inside one group; fewer clades split is better. With `--min-split 0.005 --max-lump 0.02`, the thresholds of 0.7.x, the same groups split 224 clades with SPOA distances and 136 with pairwise ones.
 - **Target mode** was run on 480 simulated BLAST result pages: 240 query sequences from the same four families, each with its 50 or 100 nearest sequences. With 0.005 the F1 was unchanged but the clusters were tighter (recall fell by 0.04).
-- **The range that works is wide.** Results were steady for a min-split of 5 to 8 mismatches and a max-lump of 12 or more, and 0.01 comes to 5 to 7 mismatches at median lengths of 500 to 800 bp. Higher values start to merge distinct species: the two close *Russula* species in `tests/test_data/russula_kat_oly_191.fasta` merge at 9 mismatches (at 10 with SPOA distances).
-- **Input order.** With SPOA distances the alignment depends on input order, and so do the results: in two other orders the 17 groups split 78 and 84 clades. With the default they split 45 and 42. On `tests/test_data/russula_diverse_500.fasta`, agreement with the names in the headers (adjusted Rand index) for the three columns is 0.919, 0.899 and 0.972 in the file's own order, and 0.943, 0.953 and 0.972 with the records sorted by identifier.
+- **The range that works is wide.** Results were steady for a min-split of 5 to 8 mismatches and a max-lump of 12 or more. Higher values start to merge distinct species: the two close *Russula* species in `tests/test_data/russula_kat_oly_191.fasta` merge at 9 mismatches (at 10 with SPOA distances).
+- **Input order.** With SPOA distances the alignment depends on input order, and so do the results: three orders of the 17 groups split between 64 and 78 clades. With the default, three orders split 42, 44 and 41. On `tests/test_data/russula_diverse_500.fasta`, with the records sorted by identifier, agreement with the names in the headers (adjusted Rand index) is 0.943, 0.941 and 0.971 for the three columns.
 - **The thresholds were chosen on these same groups and pages.** None of this is a held-out check.
 
-`--min-split` must stay below `--max-lump`. A command that lowers only `--max-lump` to 0.01 or less now stops with an error, because the default `--min-split` is no longer below it: give a smaller `--min-split` as well. The library classes do not stop; they log a warning when `min_split` is above `max_lump`.
+Min-split must stay below max-lump: a run whose thresholds contradict each other stops before anything is aligned. The library classes do not stop; they log a warning when `min_split` is above `max_lump`.
 
-The thresholds are fractions of the median sequence length. For sequences much longer than ITS, for example with SSU or LSU flanks left on, 0.01 allows more mismatches than were tested: set `--min-split` to about 6 divided by the median length. `--distance spoa --hp-normalize-min-length 1 --min-split 0.005` gives the alignment, distance measure and thresholds of 0.7.x.
+`--distance spoa --hp-normalize-min-length 1 --min-split 0.005` gives the alignment, distance measure and thresholds of 0.7.x; for `gaphack-blast` add `--target-percentile 100`.
 
 #### Known Limitation: Low-Coverage "Bridge" Sequences
 
@@ -942,7 +957,7 @@ Key differences in gapHACk's approach:
 
 ### Empirical Support for Dynamic Thresholds
 
-Wilson et al. (2023) demonstrated substantial variation in barcode gaps across 11 macrofungal genera, with the middle of barcode gaps ranging from <2% to nearly 6%. Their findings validate gapHACk's approach of dynamically optimizing thresholds within user-specified ranges (default: 1-2% distance) rather than relying on fixed universal cutoffs. The `--min-split` and `--max-lump` parameters allow users to adjust these ranges based on their knowledge of the taxonomic group being studied.
+Wilson et al. (2023) demonstrated substantial variation in barcode gaps across 11 macrofungal genera, with the middle of barcode gaps ranging from <2% to nearly 6%. Their findings validate gapHACk's approach of dynamically optimizing thresholds within user-specified ranges (default: 1-2% distance) rather than relying on fixed universal cutoffs. The `--min-split-mismatches` and `--max-lump-mismatches` parameters allow users to adjust these ranges based on their knowledge of the taxonomic group being studied.
 
 ### Adjusted Identity Algorithm
 

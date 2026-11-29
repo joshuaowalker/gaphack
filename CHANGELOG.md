@@ -18,10 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Distances are larger in every tool.** A difference in the length of a homopolymer run
   shorter than 6 bases now counts as a mismatch, so close ITS sequences come out about 2
   mismatches farther apart. `--hp-normalize-min-length 1` gives the earlier measure.
-- **`gaphack` and `gaphack-blast` default to `--min-split 0.01`** (was 0.005), to suit the new
-  distances. With `--distance spoa --hp-normalize-min-length 1 --min-split 0.005`,
-  `gaphack --target` and `gaphack-blast` give their 0.7.2 results (identical on 22 test runs,
-  but for one new field in `gaphack-blast`'s JSON). Full-mode
+- **`gaphack` and `gaphack-blast` take their thresholds in whole mismatches**, as
+  `gaphack-refine` does: `--min-split-mismatches` (default 6) and `--max-lump-mismatches`
+  (12). The fractions of 0.7.x, `--min-split` and `--max-lump`, still work and are
+  deprecated. `gaphack-blast` also grows its cluster at the 95th percentile now, as
+  `gaphack --target` does. With `--distance spoa --hp-normalize-min-length 1 --min-split 0.005`,
+  `gaphack --target` gives its 0.7.2 results, and so does `gaphack-blast` with
+  `--target-percentile 100` added (identical on 22 test runs, but for new fields in
+  `gaphack-blast`'s JSON). Full-mode
   `gaphack` does not, because the fixes to its merge selection and the new tie-breaking also
   apply (6 of 9 test runs differ).
 - **`gaphack-refine` has a new default algorithm, and it needs vsearch.** Its thresholds are
@@ -29,8 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `--close-threshold` is optional and deprecated, and `--renumber` is gone. It writes two new
   tables beside the clusters. No set of options reproduces 0.7.x results; the nearest is given
   under Changed.
-- **Library callers.** `GapOptimizedClustering`, `TargetModeClustering` and `BlastAnalyzer`
-  default to `min_split=0.01`. Everything that computes distances (`calculate_distance_matrix`,
+- **Library callers.** `BlastAnalyzer` takes its thresholds in whole mismatches
+  (`min_split_mismatches`, `max_lump_mismatches`; fractions still accepted) and defaults to
+  the 95th percentile. `GapOptimizedClustering` and `TargetModeClustering`, which cluster a
+  distance matrix, default to `min_split=0.01` (was 0.005). Everything that computes distances (`calculate_distance_matrix`,
   `MSACachedDistanceProvider`, `BlastAnalyzer`, `refine_clusters`) defaults to
   `hp_normalize_min_length=6`. `calculate_distance_matrix` and `BlastAnalyzer` align each pair
   on its own (`distance_method="affine"`; `"spoa"` for the earlier way), in the calling
@@ -83,13 +89,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `gaphack-analyze` now do too, through the same code, so a pair has the same mismatches in
   every tool. Measured with the commands at their default thresholds:
   - Full-mode `gaphack`, 17 groups of 161 to 438 ITS sequences: 42 well-supported supertree
-    clades split, against 75 with SPOA distances and 127 for 0.7.2. Mean per-name F1 against
+    clades split, against 71 with SPOA distances and 127 for 0.7.2. Mean per-name F1 against
     curated names 0.928, 0.905 and 0.894.
-  - Target mode, 480 simulated BLAST pages: F1 0.903 with either distance at
-    `--target-percentile 95`, and 0.912 against 0.900 at 100.
+  - Target mode, 480 simulated BLAST pages: F1 0.899 with either distance at
+    `--target-percentile 95`, and 0.906 against 0.902 at 100.
   - Input order: the distances do not depend on it. The clusters still can, where two merges
     are equally good and the first in the input wins. In three input orders the 17 groups
-    split 42, 45 and 42 clades, against 75, 78 and 84 with SPOA.
+    split 42, 44 and 41 clades, against 64 to 78 with SPOA.
   - Time: about 2.3 ms per pair of ITS sequences per core. `gaphack` and `gaphack-analyze`
     align every pair, on all cores (`-t`, new on `gaphack-analyze`): a 500-sequence file took
     50 s on 18 cores, against 32 s with SPOA (26 s against 9 s with `--gap-method global`).
@@ -119,38 +125,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   passes under 1.80.
 
 #### `gaphack` and `gaphack-blast`
-- **`--min-split` default changed from 0.005 to 0.01** in `gaphack` (full and
-  target mode) and `gaphack-blast`, and in the `GapOptimizedClustering`,
-  `TargetModeClustering` and `BlastAnalyzer` library defaults. `--max-lump`
-  stays 0.02. gaphack-refine sets its own thresholds and is not affected.
-  The old value belonged to the old homopolymer setting: with short-run length
-  differences counted, close ITS sequences are about 2 mismatches farther apart
-  (pairs that were 3 apart now average 4.3), so at 0.005 the fast merge stopped
-  too early. Measured against 0.7.2 on 17 groups of 161 to 438 ITS sequences
-  from four families, full mode with the local gap: 0.7.2 split 127
-  well-supported supertree clades; this release split 224 with 0.005, where
-  clustering took 4.5 times as long as under the old homopolymer setting, and
-  75 with 0.01 (78 and 84 in two other input orders). Mean per-name F1 against
-  curated names was 0.894, 0.872 and 0.905. In target mode, on 480 simulated
-  BLAST result pages, F1 of the query's cluster against the query's curated
-  name was 0.882, 0.883 and 0.903 with `--target-percentile 95`, and 0.880,
-  0.875 and 0.900 with 100. Not every input gains over 0.7.2: on a
-  500-sequence Russula test file, agreement with the names in the headers was
-  0.919, 0.810 and 0.899 in the file's own order and 0.943, 0.875 and 0.953 in
-  another. All of these were measured with SPOA distances, the only ones `gaphack` had when
-  the default was chosen; the entry on pairwise distances above has the figures for the
-  default as it ships. Results were steady for a min-split of 5 to 8 mismatches, and 0.01
-  is 5 to 7 at median lengths of 500 to 800 bp; for much longer sequences set
-  `--min-split` to about 6 divided by the median length. A command that sets
-  only `--max-lump`, at 0.01 or less, now stops with an error, because the
-  default `--min-split` is no longer below it: give a smaller `--min-split` as
-  well. The library classes do not stop; they log a warning when `min_split` is
-  above `max_lump`. See "Default thresholds" in the README.
+- **`gaphack` and `gaphack-blast` set their thresholds in whole mismatches**:
+  `--min-split-mismatches` (default 6) and `--max-lump-mismatches` (12), at the median
+  sequence length, in full and in target mode. In 0.7.x they were fractions of that length,
+  `--min-split 0.005` and `--max-lump 0.02`. Two things changed.
+  - *The value of min-split.* 0.005 is about 3 mismatches on full ITS, and it belonged to the
+    old homopolymer setting: with short-run length differences counted, close ITS sequences
+    are about 2 mismatches farther apart (pairs that were 3 apart now average 4.3), so the
+    fast merge stopped too early. On 17 groups of 161 to 438 ITS sequences from four
+    families, full mode with the local gap and SPOA distances, 0.7.2 split 127
+    well-supported supertree clades, and this release 224 at 0.005 and 75 at 0.01. Results
+    were steady for a min-split of 5 to 8 mismatches, and two close species merge at 9.
+  - *The unit.* A distance is a number of mismatches divided by the median length, so a
+    fraction means different counts at nearby lengths: 0.01 is 5 mismatches at a median of
+    582 bp and 6 at 600. Full mode also merged strictly below the fraction and target mode
+    at or below it, one mismatch apart for the same number. From counts both merge pairs of
+    up to that many mismatches. The defaults are for full ITS (medians of 500 to 699 bp);
+    at other median lengths they scale with the length, with a warning, and counts given
+    are used as given.
+
+  With the defaults as they ship, the 17 groups split 42 clades, and mean per-name F1
+  against curated names is 0.928 (0.894 for 0.7.2). In target mode, on 480 simulated BLAST
+  pages, F1 of the query's cluster against the query's curated name is 0.899 (0.882). The
+  counts and the fraction 0.01 gave the same full-mode result (42 clades either way); in
+  target mode the count scored 0.004 lower, because 0.01 came to 5 mismatches on the pages
+  with a median under 600 bp. The thresholds were chosen on these same groups and pages; none of this is a
+  held-out check. See "Default thresholds" in the README.
+
+  `--min-split` and `--max-lump` still take fractions and are deprecated. If either is given,
+  both thresholds are fractions (the other at 0.01 or 0.02), no count may be given, and the
+  run says how many mismatches they come to. A run whose thresholds contradict each other
+  stops before anything is aligned. In the library, `BlastAnalyzer` takes
+  `min_split_mismatches` and `max_lump_mismatches`, and its results report them.
+  `GapOptimizedClustering` and `TargetModeClustering` cluster a distance matrix and know no
+  lengths, so their thresholds stay distances (defaults 0.01 and 0.02; they log a warning
+  when `min_split` is above `max_lump`); `resolve_core_thresholds(length)` gives the
+  distances for the commands' counts.
 - **`gaphack-blast --target-percentile` defaults to 95** (was 100), in `BlastAnalyzer` too, so
   that it grows the query's cluster as `gaphack --target` does. `--target-percentile 100`
   gives the earlier complete linkage. On 480 simulated BLAST pages the two were close, with
-  100 a little ahead: F1 against the query's curated name 0.903 at 95 and 0.912 at 100, and
-  the query's cluster split a well-supported supertree clade on 20% of the pages against 11%.
+  100 a little ahead: F1 against the query's curated name 0.899 at 95 and 0.906 at 100, and
+  the query's cluster split a well-supported supertree clade on 19% of the pages against 10%.
   The option now accepts 50 to 100 in both commands (`gaphack-blast` accepted 1 to 100).
 - **`gaphack` uses every CPU core by default.** Without `--threads` it used at most 4 worker
   processes whatever the machine had. `--threads N` still sets the number.
