@@ -181,6 +181,15 @@ covers all of this. The README section "Default thresholds" has the evidence. Fo
   480 pages is level at percentile 95 (F1 0.899 both) and at 100 (0.906 against 0.902).
   The cost is about 2.3 ms per pair per core: a 100-hit page in `BlastAnalyzer` takes 3.5 s at
   the median and up to 14 s in one process, against 0.3 s with SPOA.
+- **Held-out check (2026-11-29, Hymenogastraceae and Pezizales, scored once; development sets
+  since).** Full mode on 7 groups: 58 clades split by 0.7.2, 55 with SPOA distances, 39 at the
+  defaults (-19, interval -41 to 0); per-name F1 0.835 / 0.818 / 0.814. Pezizales repeats the
+  development result (21 to 10 clades, names level); Hymenogastraceae does not (names 0.828 to
+  0.791: the defaults merge close species that 0.7.2 kept apart, a median of 4 to 8 mismatches
+  from each other; which change does it is not isolated). Target mode on 240 pages: 0.887
+  against 0.882 and 0.888, level. So "better agreement with names than 0.7.2" holds on the
+  development groups only. A change made because of these two regions needs a region that is
+  still unscored to confirm it.
 - **Input order still matters a little in `gaphack`.** The distances are independent of it,
   but `core.py` breaks ties between equally good merges by position, and lattice distances tie
   often: three input orders gave 42, 44 and 41 clades split, with 4 or 5 of 20 inputs ending

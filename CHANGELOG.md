@@ -95,6 +95,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     curated names 0.928, 0.905 and 0.894.
   - Target mode, 480 simulated BLAST pages: F1 0.899 with either distance at
     `--target-percentile 95`, and 0.906 against 0.902 at 100.
+  - Held-out check, on two families that took no part in choosing the defaults
+    (Hymenogastraceae and Pezizales; 7 groups, 240 pages, scored once): 39 clades split,
+    against 55 with SPOA distances and 58 for 0.7.2; mean per-name F1 0.814, 0.818 and
+    0.835; target mode F1 0.887 with either distance. Fewer clades are split there too, but
+    agreement with names is level with SPOA distances and no better than 0.7.2.
   - Input order: the distances do not depend on it. The clusters still can, where two merges
     are equally good and the first in the input wins. In three input orders the 17 groups
     split 42, 44 and 41 clades, against 64 to 78 with SPOA.
@@ -151,8 +156,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pages, F1 of the query's cluster against the query's curated name is 0.899 (0.882). The
   counts and the fraction 0.01 gave the same full-mode result (42 clades either way); in
   target mode the count scored 0.004 lower, because 0.01 came to 5 mismatches on the pages
-  with a median under 600 bp. The thresholds were chosen on these same groups and pages; none of this is a
-  held-out check. See "Default thresholds" in the README.
+  with a median under 600 bp.
+
+  The thresholds were chosen on these same groups and pages. A held-out check on two other
+  families (Hymenogastraceae and Pezizales: 7 groups and 240 pages, scored once) repeats
+  the gain over 0.7.2 only in part. The defaults split 39 clades against 58, a difference
+  whose 95% interval reaches zero. Mean per-name F1 is 0.814 against 0.835: level in
+  Pezizales (0.856 against 0.849) and lower in Hymenogastraceae (0.791 against 0.828),
+  where the defaults merge some close species that 0.7.2 kept apart (names a median of 4 to
+  8 mismatches from each other). In target mode F1 is 0.887 against 0.882, a difference
+  inside its interval. See "Default thresholds" in the README.
 
   `--min-split` and `--max-lump` still take fractions and are deprecated. If either is given,
   both thresholds are fractions (the other at 0.01 or 0.02), no count may be given, and the
