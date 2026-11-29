@@ -120,16 +120,35 @@ Output fields:
 
     # Algorithm parameters
     parser.add_argument(
+        '--min-split-mismatches',
+        type=int,
+        default=None,
+        metavar='N',
+        help='Sequences up to this many mismatches from the cluster of the query always join it (default: 6 on full ITS). A whole number of mismatches at the median '
+             'sequence length. The default is for medians of 500 to 699 bp and is scaled with '
+             'the length elsewhere; a number given is used as given'
+    )
+    parser.add_argument(
+        '--max-lump-mismatches',
+        type=int,
+        default=None,
+        metavar='N',
+        help='Sequences more than this many mismatches from the cluster of the query never join it (default: 12 on full ITS)'
+    )
+    parser.add_argument(
         '--min-split',
         type=float,
-        default=0.01,
-        help='Minimum distance to split clusters (default: 0.01 = 99%% identity; 0.005 before 0.8.0)'
+        default=None,
+        metavar='FRACTION',
+        help='Deprecated: min-split as a fraction of the median length (0.01 before these were '
+             'counts). With this or --max-lump both thresholds are fractions, and no count may be given'
     )
     parser.add_argument(
         '--max-lump',
         type=float,
-        default=0.02,
-        help='Maximum distance to lump clusters (default: 0.02 = 98%% identity)'
+        default=None,
+        metavar='FRACTION',
+        help='Deprecated: max-lump as a fraction of the median length (0.02 before these were counts)'
     )
     parser.add_argument(
         '--target-percentile',
@@ -236,9 +255,15 @@ Output fields:
         from .blast_analysis import BlastAnalyzer, format_text_output, format_tsv_output
 
         # Run analysis
+        if args.min_split is not None or args.max_lump is not None:
+            logging.warning("--min-split and --max-lump take fractions of the median length and are "
+                            "deprecated: use --min-split-mismatches and --max-lump-mismatches "
+                            "(defaults 6 and 12)")
         analyzer = BlastAnalyzer(
             min_split=args.min_split,
             max_lump=args.max_lump,
+            min_split_mismatches=args.min_split_mismatches,
+            max_lump_mismatches=args.max_lump_mismatches,
             target_percentile=args.target_percentile,
             show_progress=not args.quiet,
             find_nearest_cluster=args.nearest_cluster,

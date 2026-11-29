@@ -83,8 +83,11 @@ gaphack-blast input.fasta --format json
   ],
   "diagnostics": {
     "method": "gap-optimized-target-clustering",
-    "min_split": 0.01,
-    "max_lump": 0.02,
+    "min_split": 0.00923,
+    "max_lump": 0.01846,
+    "min_split_mismatches": 6,
+    "max_lump_mismatches": 12,
+    "target_percentile": 95,
     "normalization_length": 650,
     "distance_method": "affine",
     "identity_metric": "MycoBLAST-adjusted (homopolymer-normalized, indel-normalized)",
@@ -155,8 +158,10 @@ Human-readable report for debugging.
 | Field | Type | Description |
 |-------|------|-------------|
 | `method` | string | Always "gap-optimized-target-clustering" |
-| `min_split` | float | Distance threshold below which sequences always merge |
-| `max_lump` | float | Distance threshold above which sequences never merge |
+| `min_split` | float | Distance up to which sequences always merge: `min_split_mismatches` divided by `normalization_length`, or the fraction given |
+| `max_lump` | float | Distance above which sequences never merge, likewise |
+| `min_split_mismatches` | int or null | The min-split threshold in whole mismatches; null when thresholds were given as fractions |
+| `max_lump_mismatches` | int or null | The max-lump threshold in whole mismatches, likewise |
 | `target_percentile` | int | Linkage/gap percentile used to grow the cluster(s) |
 | `normalization_length` | int | Median sequence length used for normalization |
 | `distance_method` | string | How pairs were aligned: `affine` (each pair on its own, the default) or `spoa` (one alignment of all sequences) |
@@ -312,28 +317,34 @@ wider gap.
 
 | Parameter | Default | CLI Flag | Effect |
 |-----------|---------|----------|--------|
-| `min_split` | 0.01 (99.0%) | `--min-split` | Sequences within this distance always merge |
-| `max_lump` | 0.02 (98.0%) | `--max-lump` | Sequences beyond this distance never merge |
+| `min_split_mismatches` | 6 on full ITS | `--min-split-mismatches` | Sequences up to this many mismatches from the cluster always join it |
+| `max_lump_mismatches` | 12 on full ITS | `--max-lump-mismatches` | Sequences more than this many mismatches away never join it |
+| `min_split`, `max_lump` | not set | `--min-split`, `--max-lump` | Deprecated: the same thresholds as fractions of the median length. If either is given both are fractions (the other at 0.01 or 0.02), and no count may be given |
 | `target_percentile` | 95 | `--target-percentile` | Linkage/gap percentile, as in `gaphack --target`; 100 is complete linkage, the default before 0.8.0 |
 | `find_nearest_cluster` | False | `--nearest-cluster` | Also form and report the nearest cluster |
 | `distance_method` | `"affine"` | `--distance` | How pairs are aligned; see [Alignment and Speed](#alignment-and-speed) |
 
 **Tuning guidance**:
-- Decrease `min_split` for more conservative clustering (fewer false positives)
-- Increase `max_lump` to consider more distant sequences as potential conspecifics
+- Decrease `min_split_mismatches` for more conservative clustering (fewer false positives)
+- Increase `max_lump_mismatches` to consider more distant sequences as potential conspecifics
 
-**Why `min_split` is 0.01** (it was 0.005 before 0.8.0): since 0.8.0 a length difference in a
-homopolymer run shorter than 6 counts as a mismatch, which puts close sequences about 2
-mismatches farther apart on ITS. On 480 simulated result pages (240 queries with their 50 or
-100 nearest sequences), F1 of the query's cluster against the query's curated name was 0.880
-in 0.7.2, 0.875 in 0.8.0 with 0.005 and 0.900 with 0.01. With `target_percentile=95` the three
-figures are 0.882, 0.883 and 0.903. Those were measured with SPOA distances; with the default
-distances of 0.8.0 the last figures are 0.912 and 0.903. The README's "Default thresholds"
-section has the details.
-The thresholds are fractions of the median sequence length, so for sequences much longer than
-ITS set `min_split` to about 6 divided by the median length. To keep the 0.7.x alignment,
-distances and thresholds, pass `--distance spoa --hp-normalize-min-length 1 --min-split 0.005`,
-or `BlastAnalyzer(min_split=0.005, hp_normalize_min_length=1, distance_method="spoa")`.
+**The thresholds are whole numbers of mismatches** at the median length of the sequences
+analyzed (`normalization_length`). The defaults, 6 and 12, are for full ITS (medians of 500 to
+699 bp); at other median lengths they scale with the length, and counts given are used as
+given. Releases before 0.8.0 took fractions of the median length (0.005 and 0.02), which mean
+different counts at nearby lengths: 0.01 is 5 mismatches at 582 bp and 6 at 600.
+
+**Why 6** (the earlier 0.005 is about 3): since 0.8.0 a length difference in a homopolymer run
+shorter than 6 counts as a mismatch, which puts close sequences about 2 mismatches farther
+apart on ITS. On 480 simulated result pages (240 queries with their 50 or 100 nearest
+sequences), F1 of the query's cluster against the query's curated name was 0.882 in 0.7.2 at
+`target_percentile=95` and 0.899 in 0.8.0 at its defaults. The README's "Default
+thresholds" section has the details.
+
+To keep the 0.7.x alignment, distances, thresholds and linkage, pass
+`--distance spoa --hp-normalize-min-length 1 --min-split 0.005 --target-percentile 100`, or
+`BlastAnalyzer(min_split=0.005, target_percentile=100, hp_normalize_min_length=1,
+distance_method="spoa")`.
 
 ## Alignment and Speed
 
@@ -352,8 +363,8 @@ On 480 simulated result pages, one core:
 | 100 hits | 3.5 s at the median, 10 s for 19 pages in 20, 14 s at most | 0.3 s, 0.6 s at most |
 
 The clusters are about the same. At the default `target_percentile=95`, F1 against the query's
-curated name was 0.903 with either, and the two gave the same cluster on 408 of the 480 pages;
-at 100 it was 0.912 against 0.900. So where response time matters more than agreement with the other tools,
+curated name was 0.899 with either, and the two gave the same cluster on 409 of the 480 pages;
+at 100 it was 0.906 against 0.902. So where response time matters more than agreement with the other tools,
 `distance_method="spoa"` (`--distance spoa`) is a reasonable choice. It needs SPOA installed,
 and its distances depend on the order of the hits.
 

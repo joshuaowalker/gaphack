@@ -17,6 +17,7 @@ from .distance_providers import (
     PrecomputedDistanceProvider,
     MSAAlignmentError
 )
+from .refine_thresholds import resolve_core_thresholds
 from .utils import (
     calculate_distance_matrix,
     load_sequences_from_fasta,
@@ -44,6 +45,7 @@ __all__ = [
     "PairwiseDistanceProvider",
     "PrecomputedDistanceProvider",
     "MSAAlignmentError",
+    "resolve_core_thresholds",
     "calculate_distance_matrix",
     "load_sequences_from_fasta",
     "orient_sequences",
