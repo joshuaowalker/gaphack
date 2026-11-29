@@ -134,9 +134,11 @@ Output fields:
     parser.add_argument(
         '--target-percentile',
         type=int,
-        default=100,
+        default=95,
+        choices=range(50, 101),
+        metavar='[50-100]',
         help='Percentile for linkage and gap optimization when growing a cluster '
-             '(default: 100 = complete linkage; gaphack --target uses 95)'
+             '(default: 95, as in gaphack --target; it was 100, complete linkage, before 0.8.0)'
     )
     parser.add_argument(
         '--nearest-cluster',

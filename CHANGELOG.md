@@ -146,6 +146,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default `--min-split` is no longer below it: give a smaller `--min-split` as
   well. The library classes do not stop; they log a warning when `min_split` is
   above `max_lump`. See "Default thresholds" in the README.
+- **`gaphack-blast --target-percentile` defaults to 95** (was 100), in `BlastAnalyzer` too, so
+  that it grows the query's cluster as `gaphack --target` does. `--target-percentile 100`
+  gives the earlier complete linkage. On 480 simulated BLAST pages the two were close, with
+  100 a little ahead: F1 against the query's curated name 0.903 at 95 and 0.912 at 100, and
+  the query's cluster split a well-supported supertree clade on 20% of the pages against 11%.
+  The option now accepts 50 to 100 in both commands (`gaphack-blast` accepted 1 to 100).
 - **`gaphack` uses every CPU core by default.** Without `--threads` it used at most 4 worker
   processes whatever the machine had. `--threads N` still sets the number.
 - **`gaphack --gap-method global` is far faster.** A barcode gap is now computed from counts

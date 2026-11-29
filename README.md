@@ -486,6 +486,8 @@ gaphack-blast sequences.fasta --nearest-cluster
 gaphack-blast sequences.fasta --distance spoa
 ```
 
+The query's cluster grows as in `gaphack --target`, with the same defaults: a hit joins when the 95th percentile of its distances to the cluster's members allows it (`--target-percentile`). Before 0.8.0 `gaphack-blast` used the largest distance instead; `--target-percentile 100` still does.
+
 **Key output fields:**
 - `in_query_cluster`: Boolean indicating if sequence is conspecific with query
 - `identity_to_query`: MycoBLAST-adjusted identity percentage
@@ -625,7 +627,7 @@ What this means for each command:
 | Command | Clusters, pairwise against SPOA | Time, pairwise against SPOA |
 |---|---|---|
 | `gaphack` | Fewer well-supported clades split (42 against 75), better agreement with curated names (per-name F1 0.928 against 0.905) | 500 sequences on 18 cores: 50 s against 32 s (26 s against 9 s with `--gap-method global`) |
-| `gaphack --target`, `gaphack-blast` | Equal at `--target-percentile 95` (F1 0.903 both); slightly better at 100 (0.912 against 0.900) | A page of 50 hits: 1.5 s against 0.1 s. 100 hits: 3.5 s, up to 14 s, against 0.3 s |
+| `gaphack --target`, `gaphack-blast` | Equal at the default `--target-percentile 95` (F1 0.903 both); slightly better at 100 (0.912 against 0.900) | A page of 50 hits: 1.5 s against 0.1 s. 100 hits: 3.5 s, up to 14 s, against 0.3 s |
 | `gaphack-analyze` | The distances of the clusters it reports on, if they were made with the defaults | The same 500 sequences in 37 clusters: 32 s against 10 s |
 | `gaphack-refine` | See [Context-free Distances](#context-free-distances) | Only the pairs it needs are aligned, and `--distance-cache` keeps them |
 
