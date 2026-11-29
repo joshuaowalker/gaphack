@@ -1,5 +1,12 @@
 # Quality Baseline Update: From Conservative to High-Performance Standards
 
+> **Historical document (September 2025).** It records a change of thresholds in the phase-4 tests of that time.
+> `test_phase4_integration.py` and `test_phase4_quality.py` were removed in October 2025
+> together with gaphack-decompose, so the commands and file names below no longer exist, and
+> no current test checks the run-time, memory or quality thresholds given here. The quality
+> figures were measured on an early version, before the changes to distances and default
+> thresholds in 0.8.0. For the suite as it is now, see "Testing Infrastructure" in `CLAUDE.md`.
+
 ## Summary
 
 Based on empirical performance validation using real biological data (Russula dataset), we have updated our quality baselines from conservative thresholds to high-performance standards that reflect gapHACk's actual capabilities.

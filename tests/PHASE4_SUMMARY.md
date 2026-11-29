@@ -1,5 +1,12 @@
 # Phase 4 Testing Implementation Summary
 
+> **Historical document (September 2025).** It describes the test suite as it stood when the phase-4 tests were added.
+> `test_phase4_integration.py` and `test_phase4_quality.py` were removed in October 2025
+> together with gaphack-decompose, so the commands and file names below no longer exist, and
+> no current test checks the run-time, memory or quality thresholds given here. The quality
+> figures were measured on an early version, before the changes to distances and default
+> thresholds in 0.8.0. For the suite as it is now, see "Testing Infrastructure" in `CLAUDE.md`.
+
 ## Overview
 
 Phase 4 testing has been successfully implemented, providing comprehensive integration testing, performance validation, and biological relevance assessment using real-world DNA barcoding data.

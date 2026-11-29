@@ -7,7 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.8.0] - Unreleased
 
+**Results change in every tool.** What to know before upgrading:
+
+- **Distances are larger in every tool.** A difference in the length of a homopolymer run
+  shorter than 6 bases now counts as a mismatch, so close ITS sequences come out about 2
+  mismatches farther apart. `--hp-normalize-min-length 1` gives the earlier measure.
+- **`gaphack` and `gaphack-blast` default to `--min-split 0.01`** (was 0.005), to suit the new
+  distances. With `--hp-normalize-min-length 1 --min-split 0.005`, `gaphack --target` and
+  `gaphack-blast` give their 0.7.2 output (identical on 22 test runs). Full-mode `gaphack`
+  does not, because the fixes to its merge selection and the new tie-breaking also apply
+  (6 of 9 test runs differ).
+- **`gaphack-refine` has a new default algorithm, and it needs vsearch.** Its thresholds are
+  whole numbers of mismatches: `--min-split` and `--max-lump` now stop with an error,
+  `--close-threshold` is optional and deprecated, and `--renumber` is gone. It writes two new
+  tables beside the clusters. No set of options reproduces 0.7.x results; the nearest is given
+  under Changed.
+- **Library callers.** `GapOptimizedClustering`, `TargetModeClustering` and `BlastAnalyzer`
+  default to `min_split=0.01`. Everything that computes distances (`calculate_distance_matrix`,
+  `MSACachedDistanceProvider`, `BlastAnalyzer`, `refine_clusters`) defaults to
+  `hp_normalize_min_length=6`. `refine_clusters` otherwise keeps the 0.7.x algorithm unless
+  asked for the new one.
+- **Requirements.** adjusted-identity 0.2.11 or later, Biopython 1.80 or later, and vsearch
+  for `gaphack-refine`'s defaults.
+
 ### Added
+- **`--organism CODE`** on `gaphack`, `gaphack-refine` and `gaphack-blast`: orients the
+  sequences to one strand before anything else, using pyitsx with the ITSx profiles of that
+  group (`F` for fungi). Sequences on the reverse strand are reverse-complemented. Sequences
+  that pyitsx reports as chimeric, or cannot orient, are left out of the run and of the
+  output, with a warning for each. Needs the optional dependency:
+  `pip install "gaphack[orientation]"`. On a 50-sequence Russula test file, two of the seven
+  records of one species are on the reverse strand and form a cluster of their own without it.
+- `tie_break_epsilon` parameter on `GapOptimizedClustering`, exposed as
+  `--tie-break-epsilon` on `gaphack` and `gaphack-refine` and plumbed through
+  refinement's internal gapHACk calls. **Default "auto"** derives epsilon per
+  run (or per refinement scope) as half the distance-lattice quantum,
+  1/(2 * normalization_length): within one run all normalized distances sit on
+  a lattice of spacing 1/L (integer adjusted-mismatch counts over the shared
+  median normalization length L), so sub-lattice objective differences come
+  from percentile interpolation, not evidence. The derived epsilon and its L
+  are logged at INFO level. The merge-selection contract with epsilon > 0:
+  gap scores are quantized into epsilon-wide buckets (floor(gap/epsilon));
+  within a bucket, the candidate with the smaller merge distance wins; across
+  buckets, the higher bucket wins. This is a total order, so single-process
+  scans and multiprocess per-chunk reduction deterministically select the same
+  merge (verified byte-identical). Resolves knife-edge near-ties — candidate
+  merges whose gap scores differ by less than metric noise — in favor of
+  merging clusters that are actually close, instead of letting percentile
+  dilution steer a small cluster into a large distant one. Explicit numeric
+  values override auto; epsilon = 0 preserves the historical behavior exactly
+  (pure gap comparison, first-scanned candidate wins ties), and auto falls
+  back to 0 when no normalization length is available (precomputed matrices).
 - **`gaphack-refine --set-aside-partials [FRACTION]`** (off by default): leaves sequences
   shorter than FRACTION of the median length (default 0.75) out of refinement, then places
   each in its clearly nearest cluster using distances over the pair's own overlap. A partial
@@ -15,197 +65,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `partial_placements.tsv`.
 
 ### Changed
-- **gaphack-refine uses context-free distances by default** (`--distance affine`): affine
-  pairwise alignments, computed on demand and kept in a sparse cache (`--distance-cache`),
-  for scopes, medoids and the proximity graph. Results no longer depend on input order, on
-  what the sequences are called, or on the names of the input cluster files.
-  Needs vsearch. `--distance spoa` keeps the per-scope SPOA alignments. A saved cache is
-  reused only under the versions of adjusted-identity and Biopython that wrote it, since
-  another version of either may score a pair differently; otherwise the run says so and
-  computes the distances again. A cluster is represented in the proximity graph by a
-  full-length member whenever it has one, since a partial sequence is compared over fewer
-  positions and would otherwise look central.
-- **gaphack-refine sets its distance thresholds in whole mismatches**:
-  `--min-split-mismatches` (default 4), `--max-lump-mismatches` (12), `--close-mismatches`
-  (defaults to max-lump) and `--placement-margin-mismatches` (4). `--min-split` and `--max-lump`
-  now exit with an error. `--close-threshold` is no longer required, and is deprecated: it is
-  rounded to mismatches and never falls below max-lump. Distances are mismatches divided by the
-  median length, so a fractional threshold lands on a different count at nearby lengths: 0.005
-  allowed 3 mismatches at a median length of 609 but only 2 at 600 or 582, and that one mismatch
-  changed a 21,839-sequence result from 4,238 to 3,622 clusters. The defaults are for full ITS
-  (median 500 to 699 bp). At other lengths they scale with length, with a warning, and explicit
-  counts are used as given. The `refine_clusters` library call still accepts fractions, and
-  takes `thresholds` (`MismatchThresholds`) as the alternative.
-- **gaphack-refine's default fast-merge cutoff is 4 mismatches**, one above what
-  `--min-split 0.005`, the other tools' default before this release, means on full ITS. On ITS
-  test sets of 334 to 21,839 sequences, 4 cut fewer supertree clades and agreed better with
-  curated names than 3, or tied.
-- **gaphack-refine's default placement margin is 4 mismatches**: a singleton joins its nearest
-  cluster only if that cluster is at least 4 mismatches closer than the runner-up. On ITS test
-  sets of 8,808 and 21,839 sequences, this cut fewer supertree clades than a margin of 3 with
-  the same agreement with curated names, and left 6-7% more singletons.
-- **gaphack-refine's proximity graph uses vsearch by default** (`--search-method blast` keeps
-  BLAST), so its default path no longer needs BLAST+. On a 21,839-sequence ITS test set, vsearch
-  took 35% less time and converged in 15 iterations, while BLAST reached the 20-iteration limit.
-- **gaphack-refine's near-neighbor search is much cheaper**: a vsearch self-search proposes
-  candidates instead of aligning exhaustively. It sets no limit on hits per sequence, so the
-  lists stay complete inside species of several hundred sequences. On a 5,266-sequence set it
-  finds 99.1% of the pairs within the search radius.
-- **gaphack-refine now reaches a stable state** (`--accept hybrid:3`): after three
-  exploratory iterations, a scope's result is kept only if it raises the whole-set local
-  gap. Previously, runs on large sets could cycle until the iteration limit.
-- **gaphack-refine adds two final stages**: a split pass that keeps a split only when its
-  parts have a real P95 barcode gap (`--no-split-pass` to skip), and placement of singletons
-  into a clearly nearest cluster (`--no-placement` to skip).
-- **gaphack-refine cuts a neighborhood that has no barcode gap at a fixed distance**
-  (`--fallback-cut-mismatches`, default 8; `--no-fallback-cut` for the earlier behavior). When
-  no way of splitting a refinement scope gives a positive gap, gapHACk keeps the least negative
-  one, which in practice is the fast-merge partition: a cut at `--min-split-mismatches`. That
-  broke a 449-sequence neighborhood around one wide species into 61 clusters and 32 singletons.
-  Such a scope is now cut where clusters are more than 8 mismatches apart, and a scope that
-  merged into one cluster stays whole. On five ITS test sets, 11% to 34% of the scope results
-  with more than one cluster had no gap. With the cut, four sets of 4,610 to 21,839 sequences
-  split fewer supertree clades (41 to 35, 108 to 90, 279 to 229 and 148 to 123), with equal or
-  better agreement with curated names. Used with `--gap-method global`. The other gapHACk
-  tools are unchanged.
-- **gaphack-refine clusters a neighborhood far faster**: a scope's barcode gap is now computed
-  from counts of each distinct distance instead of sorted lists of every distance. Results are
-  identical. On an 8,808-sequence ITS test set, clustering all 1,830 scopes took 2 s instead of
-  254 s, and its largest scope (378 sequences) 0.05 s instead of 36 s. With saved distances,
-  whole runs took 80 s instead of 367 s on that set, 143 s instead of 660 s on a 21,839-sequence
-  set, and 10 minutes instead of 30 on a 5,266-sequence set with two species of about 300
-  sequences, where the split pass now takes most of the time. Used with `--gap-method global`,
-  the default.
-- **`gaphack --gap-method global` is far faster**, by the same computation. Output is
-  identical. A 449-sequence input took about 3 s instead of 265 s, and a 500-sequence one 8 s
-  instead of 35 s, most of it now the alignment. It runs in one process and ignores
-  `--threads`. The local gap, the default, is unchanged.
-- **gaphack-refine reports a neighborhood without a barcode gap at two levels.** After the
-  fallback cut, clusters that no barcode gap separates are merged again (gap: the 5th percentile
-  of the distances between two clusters minus the larger of their 95th-percentile widths; a
-  merge needs a gap under one mismatch and a linkage within `--max-lump-mismatches`). The
-  clusters written as FASTA files are these merged groups. `cluster_pieces.tsv` lists what the
-  cut makes of each cluster taken alone, and `cluster_summary.tsv` gives each cluster's width,
-  nearest cluster and the gap to it, in mismatches. A fixed cut could not serve every lineage:
-  on test sets from two families, one wanted 12 mismatches and the other 8, and distances alone
-  did not tell a wide species from a group of close ones. On five ITS test sets of 334 to
-  21,839 sequences the clusters split fewer supertree clades than the cut alone (35 to 25, 90
-  to 87, 229 to 205 and 123 to 49). Agreement with curated names (adjusted Rand index) rose
-  from 0.725 to 0.955 in a family with wide species and fell from 0.864 to 0.801 in a family
-  with a group of close species, where the pieces give 0.874. `--no-fallback-merge` keeps the
-  cut alone.
-- **`gaphack-refine --max-scope-size` now defaults to 1000** (was 300). With a limit of 300, a
-  species of more sequences than that could never be seen whole, and results depended on the
-  limit. From 750 up they did not, on any of the five test sets.
-- **`gaphack-refine --split-max-size N`** (default 300): the largest cluster the split pass
-  examines. This limit used to follow `--max-scope-size`. The split pass uses the local gap,
-  which slows steeply with cluster size, so a larger scope limit no longer makes it slower.
-- `gaphack-refine --max-iterations` now defaults to 100 (was 10). Runs that examine every
-  neighborhood before stopping (see Fixed) need more iterations: 5 to 45 on six ITS test sets
-  of 334 to 21,839 sequences. A run stopped by the limit has not settled, and reports it.
-- **`gaphack-refine --random-seed` is deprecated.** It never had an effect: seeds are taken
-  in a fixed order, so the same input always gives the same result. The option is still
-  accepted, with a warning.
-- The previous algorithm is `--distance spoa --accept all --no-split-pass --no-placement
-  --no-fallback-cut --max-scope-size 300`, except that its thresholds are whole numbers of
-  mismatches at each scope's median length.
-  The `refine_clusters` library defaults are unchanged.
-- **gaphack-refine clusters each scope in a single process**: refinement used to start a new
-  process pool for every scope, and on macOS each worker re-imports numpy and gaphack. Scopes
-  are small (a median of 9 sequences on a 4,610-sequence Russula set), so start-up dominated:
-  refinement of that set took 1,782 s with the pool and 195 s without, with identical
-  results.
 
-### Fixed
-- **gaphack-refine could lose sequences when resumed from a checkpoint.** A resumed run numbered
-  its new clusters from 1 again, and a new cluster given the id of a live one replaced it. The
-  replaced cluster's sequences were missing from the output, and the run still reported success.
-  On a 4,610-sequence test set stopped after 4 iterations and resumed, 45 sequences were lost.
-  The same happened to output written with `--preserve-ids` and refined again. Releases 0.7.x
-  have the same code. Numbering now continues above every id in use, a new cluster can no
-  longer replace a live one, and a run stops with an error if any input sequence is missing
-  from its result. The resumed test run now ends with the same clusters as the uninterrupted one.
-- **gaphack-refine dropped the sequences of `unassigned.fasta`.** The file's records were read
-  without their sequences, so `unassigned.fasta` was written empty. They now pass through to
-  the output unchanged, also with `--organism`.
-- **gaphack-refine resolves input clusters that share a sequence the same way every time.**
-  Whether such a neighborhood counted as changed depended on the order of a set, which Python
-  varies from run to run. On a 9-cluster input with two shared sequences, five of six runs
-  failed with conflicts remaining or ran to the iteration limit. Clusters that share a sequence
-  now always count as a change to apply.
-- **gaphack-refine with `--close-mismatches` above `--max-lump-mismatches` could miss a change.**
-  A neighborhood's result that only regrouped its context clusters, which never move, was
-  applied anyway and gave the unchanged clusters new ids. A cluster waiting to be examined could
-  then be taken for one already examined, or a real change beside it could be dropped, and the
-  run reported convergence. Such a result is no longer applied. Runs at the default, where
-  close equals max-lump and there are no context clusters, are not affected: six ITS test sets
-  give the same clusters as before.
-- **`gaphack -o folder/name` no longer fails when the folder does not exist.** The run used to
-  stop only after clustering had finished. The folder is now created at the start. A path ending
-  in `/` is a folder, and the files in it are named after the input.
-- **`gaphack --target` accepts `--target-percentile` with the default gap method.** It was
-  rejected unless `--gap-method global` was also given, although target mode takes the
-  percentile for its linkage and gap whatever the gap method.
-- **Clearer messages when something is missing.** gaphack-refine without vsearch printed a
-  traceback, and the options it suggested needed vsearch too; it now says what to install, and
-  that `--search-method blast --distance spoa --accept all --no-split-pass --no-placement` runs
-  on BLAST+ and SPOA alone. `gaphack` and `gaphack-blast` without SPOA now say that SPOA was not
-  found, instead of blaming divergent sequences. A missing or empty input folder, and thresholds
-  that contradict each other, are reported in one line without a traceback.
-- **gaphack-refine could report convergence without having examined every neighborhood**:
-  within an iteration, a cluster whose neighborhood another scope already covers is left for
-  the next iteration. When an iteration changed nothing, the run stopped as converged, although
-  the clusters left waiting had not been examined on the final result. An unchanged iteration is
-  now followed by one that examines them, and the run is converged only if that changes nothing
-  either; otherwise refinement continues. Runs take more iterations, counted toward
-  `--max-iterations`: on six ITS test sets of 334 to 21,839 sequences, 5, 13, 6, 13, 26 and 45
-  instead of 4, 8, 5, 6, 13 and 17. Three of the sets end with the same clusters. On the other
-  three the clusters cut 3, 7 and 8 more supertree clades (each within its bootstrap interval),
-  with equal or slightly better agreement with curated names. With `--accept all` (the previous
-  algorithm) the first unchanged iteration still ends the run: nothing there stops a change
-  found afterwards from starting a new cycle.
-- **gaphack-refine left its search databases behind**: every refinement iteration wrote a
-  BLAST or vsearch database of cluster medoids to `gaphack_knn_cache` in the system's
-  temporary directory and never removed it, and runs at the same time shared that directory.
-  Each database now lives in its own temporary directory, removed as soon as the proximity
-  graph is built.
-- **gaphack-refine reported convergence on the last allowed iteration as hitting the
-  iteration limit**: a run that converged exactly on iteration `--max-iterations` logged a
-  "without convergence" warning and returned `convergence_reason: iteration_limit`. It now
-  returns `ami_convergence`.
-- **A cluster's medoid could depend on the order of its members**: medoids were computed
-  from the members in whatever order they were listed, and SPOA's alignment (and ties in
-  total distance) depend on that order. On a 300-sequence Russula test set, 12 of 20
-  species groups got different medoids under different member orders. Since 0.7.1, medoids
-  are reused across refinement iterations by membership, so whichever order came first
-  stuck. Medoids are now always computed from the members in input order, so a medoid
-  depends only on which sequences are in the cluster.
-- **max_lump is now enforced for size-asymmetric merges**: The Phase 2 merge gate
-  previously computed its percentile over the pooled merged-cluster distances
-  (intra + inter), so a large cluster could absorb a small distant cluster — the
-  few large inter-cluster distances vanished into the percentile. A degenerate
-  full lump could then win selection with a default gap of 0.0 despite requiring
-  merges well beyond `--max-lump`. The gate now uses the percentile of the
-  distances *between* the two clusters, consistent with Phase 1 linkage and the
-  documented behavior. Results may contain more clusters than before for datasets
-  where a large cluster previously swallowed small distant ones.
-- **Initial Phase 2 configuration is now a selection candidate**: The clustering
-  state entering Phase 2 was never seeded into best-config tracking, so a correct
-  partition (e.g. two clean species separated by less than `--max-lump`) could be
-  lost to the merge path and replaced by a single merged cluster with gap 0.0.
-- Clusters with no measurable inter-cluster distances (all comparisons NaN) are
-  now kept split instead of treated as merge candidates at distance 0.0.
+#### All tools
+- **A length difference in a homopolymer run shorter than 6 bases now counts as a mismatch.**
+  Releases up to 0.7.2 ignored every difference in homopolymer length. Per-position error in
+  homopolymers stays at the level of other positions through a run length of 5, so a
+  difference in a short run is signal: on the *Russula katarinae* / *olympiana* pair, the old
+  measure left 2,209 cross-species pairs within a distance of 0.005, and the new one leaves
+  none. The run length is the new option `--hp-normalize-min-length` (default 6) on
+  `gaphack`, `gaphack-blast` and `gaphack-refine`, and `hp_normalize_min_length` in the
+  library. A value of 1 gives the old measure; use it together with `--min-split 0.005`
+  (below). `gaphack-analyze` has no such option and always uses 6, so the distances it
+  reports are larger than in 0.7.x.
+- **Requires adjusted-identity 0.2.11 or later**, whose scorer is several times faster
+  (286 → 55 µs per aligned pair at hp=1, 347 → 113 µs at hp=6, on fungal ITS rows) with
+  identical results: 0 differences from 0.2.10 on 194,276 aligned pairs at both thresholds.
+- **Requires Biopython 1.80 or later** (was 1.79). gaphack-refine's pairwise alignments read
+  `Alignment.coordinates`, which 1.79 does not have: the test suite fails under 1.79 and
+  passes under 1.80.
 
-### Changed
-- **`--hp-normalize-min-length` default changed from 1 to 6** (all CLIs and
-  library defaults). Homopolymer run-length differences in runs shorter than 6
-  now count as edits instead of being normalized away — short-run HP differences
-  are signal (per-position HP error stays at the non-HP baseline through run
-  length 5). This is the substantive behavior change of this release for
-  divergence-boundary cases: on the Russula katarinae/olympiana pair, hp=1
-  leaves 2,209 cross-species pairs within 0.005 distance, hp=6 leaves zero.
-  Use `--hp-normalize-min-length 1` for the old behavior, together with
-  `--min-split 0.005` (next entry).
+#### `gaphack` and `gaphack-blast`
 - **`--min-split` default changed from 0.005 to 0.01** in `gaphack` (full and
   target mode) and `gaphack-blast`, and in the `GapOptimizedClustering`,
   `TargetModeClustering` and `BlastAnalyzer` library defaults. `--max-lump`
@@ -231,39 +110,234 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default `--min-split` is no longer below it: give a smaller `--min-split` as
   well. The library classes do not stop; they log a warning when `min_split` is
   above `max_lump`. See "Default thresholds" in the README.
-- **SPOA MSA scoring switched from linear gap penalties to SPOA defaults**
-  (convex).
-  Benchmarking showed identical partitions on every labeled test set and 2-4x
-  better per-pair fidelity in the decision zone; distances shift slightly for
-  divergence-boundary and mixed-span pairs.
+- **`gaphack` uses every CPU core by default.** Without `--threads` it used at most 4 worker
+  processes whatever the machine had. `--threads N` still sets the number.
+- **`gaphack --gap-method global` is far faster.** A barcode gap is now computed from counts
+  of each distinct distance instead of sorted lists of every distance. Output is identical. A
+  449-sequence input took about 3 s instead of 265 s, and a 500-sequence one 8 s instead of
+  35 s, most of it now the alignment. It runs in one process and ignores `--threads`. The
+  local gap, the default, is unchanged.
+- **Thresholds and paths are checked before the run starts.** `gaphack` stops with a message
+  when `--min-split` is not below `--max-lump` or the `--distance-matrix` file does not exist.
+  `gaphack-analyze` stops when `--bins` is not positive, when a `--gap-percentiles` value is
+  outside 1 to 100, or when no cluster has two sequences to compare.
 - When the best configuration is a single cluster (whose gap is undefined and
   reported as 0.0), gaphack now logs an explicit "no multi-cluster partition
   achieved a positive gap" verdict instead of reporting it silently.
-- **Requires adjusted-identity 0.2.11 or later**, whose scorer is several times faster
-  (286 → 55 µs per aligned pair at hp=1, 347 → 113 µs at hp=6, on fungal ITS rows) with
-  identical results: 0 differences from 0.2.10 on 194,276 aligned pairs at both thresholds.
 
-### Added
-- `tie_break_epsilon` parameter on `GapOptimizedClustering`, exposed as
-  `--tie-break-epsilon` on `gaphack` and `gaphack-refine` and plumbed through
-  refinement's internal gapHACk calls. **Default "auto"** derives epsilon per
-  run (or per refinement scope) as half the distance-lattice quantum,
-  1/(2 * normalization_length): within one run all normalized distances sit on
-  a lattice of spacing 1/L (integer adjusted-mismatch counts over the shared
-  median normalization length L), so sub-lattice objective differences come
-  from percentile interpolation, not evidence. The derived epsilon and its L
-  are logged at INFO level. The merge-selection contract with epsilon > 0:
-  gap scores are quantized into epsilon-wide buckets (floor(gap/epsilon));
-  within a bucket, the candidate with the smaller merge distance wins; across
-  buckets, the higher bucket wins. This is a total order, so single-process
-  scans and multiprocess per-chunk reduction deterministically select the same
-  merge (verified byte-identical). Resolves knife-edge near-ties — candidate
-  merges whose gap scores differ by less than metric noise — in favor of
-  merging clusters that are actually close, instead of letting percentile
-  dilution steer a small cluster into a large distant one. Explicit numeric
-  values override auto; epsilon = 0 preserves the historical behavior exactly
-  (pure gap comparison, first-scanned candidate wins ties), and auto falls
-  back to 0 when no normalization length is available (precomputed matrices).
+#### `gaphack-refine`
+- **gaphack-refine uses context-free distances by default** (`--distance affine`): affine
+  pairwise alignments, computed on demand and kept in a sparse cache (`--distance-cache`),
+  for scopes, medoids and the proximity graph. Results no longer depend on input order, on
+  what the sequences are called, or on the names of the input cluster files.
+  Needs vsearch. `--distance spoa` keeps the per-scope SPOA alignments. A saved cache is
+  reused only under the versions of adjusted-identity and Biopython that wrote it, since
+  another version of either may score a pair differently; otherwise the run says so and
+  computes the distances again. Its lists of near neighbors also depend on vsearch and edlib,
+  which choose the candidate pairs: under another version of either, the lists are built
+  again from the saved distances. A cluster is represented in the proximity graph by a
+  full-length member whenever it has one, since a partial sequence is compared over fewer
+  positions and would otherwise look central.
+- **gaphack-refine sets its distance thresholds in whole mismatches**:
+  `--min-split-mismatches` (default 4), `--max-lump-mismatches` (12), `--close-mismatches`
+  (defaults to max-lump) and `--placement-margin-mismatches` (4). `--min-split` and `--max-lump`
+  now exit with an error. `--close-threshold` is no longer required, and is deprecated: it is
+  rounded to mismatches and never falls below max-lump. Distances are mismatches divided by the
+  median length, so a fractional threshold lands on a different count at nearby lengths: 0.005
+  allowed 3 mismatches at a median length of 609 but only 2 at 600 or 582, and that one mismatch
+  changed a 21,839-sequence result from 4,238 to 3,622 clusters. The defaults are for full ITS
+  (median 500 to 699 bp). At other lengths they scale with length, with a warning, and explicit
+  counts are used as given. The `refine_clusters` library call still accepts fractions, and
+  takes `thresholds` (`MismatchThresholds`) as the alternative.
+- **gaphack-refine's default fast-merge cutoff is 4 mismatches**, one above what
+  `--min-split 0.005`, the other tools' default before this release, means on full ITS. On ITS
+  test sets of 334 to 21,839 sequences, 4 cut fewer supertree clades and agreed better with
+  curated names than 3, or tied.
+- **gaphack-refine's default placement margin is 4 mismatches**: a singleton joins its nearest
+  cluster only if that cluster is at least 4 mismatches closer than the runner-up. On ITS test
+  sets of 8,808 and 21,839 sequences, this cut fewer supertree clades than a margin of 3 with
+  the same agreement with curated names, and left 6-7% more singletons.
+- **gaphack-refine's proximity graph uses vsearch by default** (`--search-method blast` keeps
+  BLAST), so its default path no longer needs BLAST+. On a 21,839-sequence ITS test set, vsearch
+  took 35% less time and converged in 15 iterations, while BLAST reached a limit of 20
+  (measured before the convergence fix under Fixed, which adds iterations).
+- **gaphack-refine's near-neighbor search is much cheaper**: a vsearch self-search proposes
+  candidates instead of aligning exhaustively. It sets no limit on hits per sequence, so the
+  lists stay complete inside species of several hundred sequences. On a 5,266-sequence set it
+  finds 99.1% of the pairs within the search radius.
+- **gaphack-refine now reaches a stable state** (`--accept hybrid:3`): after three
+  exploratory iterations, a scope's result is kept only if it raises the whole-set local
+  gap. Previously, runs on large sets could cycle until the iteration limit.
+- **gaphack-refine adds two final stages**: a split pass that keeps a split only when its
+  parts have a real P95 barcode gap (`--no-split-pass` to skip), and placement of singletons
+  into a clearly nearest cluster (`--no-placement` to skip).
+- **gaphack-refine cuts a neighborhood that has no barcode gap at a fixed distance**
+  (`--fallback-cut-mismatches`, default 8; `--no-fallback-cut` for the earlier behavior). When
+  no way of splitting a refinement scope gives a positive gap, gapHACk keeps the least negative
+  one, which in practice is the fast-merge partition: a cut at `--min-split-mismatches`. That
+  broke a 449-sequence neighborhood around one wide species into 61 clusters and 32 singletons.
+  Such a scope is now cut where clusters are more than 8 mismatches apart, and a scope that
+  merged into one cluster stays whole. On five ITS test sets, 11% to 34% of the scope results
+  with more than one cluster had no gap. With the cut, four sets of 4,610 to 21,839 sequences
+  split fewer supertree clades (41 to 35, 108 to 90, 279 to 229 and 148 to 123), with equal or
+  better agreement with curated names. Used with `--gap-method global`. The other gapHACk
+  tools are unchanged.
+- **gaphack-refine reports a neighborhood without a barcode gap at two levels.** After the
+  fallback cut, clusters that no barcode gap separates are merged again (gap: the 5th percentile
+  of the distances between two clusters minus the larger of their 95th-percentile widths; a
+  merge needs a gap under one mismatch and a linkage within `--max-lump-mismatches`). The
+  clusters written as FASTA files are these merged groups. `cluster_pieces.tsv` lists what the
+  cut makes of each cluster taken alone, and `cluster_summary.tsv` gives each cluster's width,
+  nearest cluster and the gap to it, in mismatches. A fixed cut could not serve every lineage:
+  on test sets from two families, one wanted 12 mismatches and the other 8, and distances alone
+  did not tell a wide species from a group of close ones. On five ITS test sets of 334 to
+  21,839 sequences the clusters split fewer supertree clades than the cut alone (35 to 25, 90
+  to 87, 229 to 205 and 123 to 49). Agreement with curated names (adjusted Rand index) rose
+  from 0.725 to 0.955 in a family with wide species and fell from 0.864 to 0.801 in a family
+  with a group of close species, where the pieces give 0.874. `--no-fallback-merge` keeps the
+  cut alone.
+- **gaphack-refine clusters a neighborhood far faster**: a scope's barcode gap is now computed
+  from counts of each distinct distance instead of sorted lists of every distance. Results are
+  identical. On an 8,808-sequence ITS test set, clustering all 1,830 scopes took 2 s instead of
+  254 s, and its largest scope (378 sequences) 0.05 s instead of 36 s. With saved distances,
+  whole runs took 80 s instead of 367 s on that set, 143 s instead of 660 s on a 21,839-sequence
+  set, and 10 minutes instead of 30 on a 5,266-sequence set with two species of about 300
+  sequences, where the split pass now takes most of the time. Used with `--gap-method global`,
+  the default. These whole-run times are from before the convergence fix under Fixed, which
+  adds iterations; that entry has the current ones.
+- **gaphack-refine clusters each scope in a single process**: refinement used to start a new
+  process pool for every scope, and on macOS each worker re-imports numpy and gaphack. Scopes
+  are small (a median of 9 sequences on a 4,610-sequence Russula set), so start-up dominated:
+  refinement of that set took 1,782 s with the pool and 195 s without, with identical
+  results.
+- **`gaphack-refine --max-scope-size` now defaults to 1000** (was 300). With a limit of 300, a
+  species of more sequences than that could never be seen whole, and results depended on the
+  limit. From 750 up they did not, on any of the five test sets.
+- **`gaphack-refine --split-max-size N`** (default 300): the largest cluster the split pass
+  examines. This limit used to follow `--max-scope-size`. The split pass uses the local gap,
+  which slows steeply with cluster size, so a larger scope limit no longer makes it slower.
+- `gaphack-refine --max-iterations` now defaults to 100 (was 10). Runs that examine every
+  neighborhood before stopping (see Fixed) need more iterations: 5 to 45 on six ITS test sets
+  of 334 to 21,839 sequences. A run stopped by the limit has not settled, and reports it.
+- **The library's iteration limit follows the acceptance rule.** `RefinementConfig` used to
+  stop at 10 iterations unless told otherwise, which is too few once an acceptance rule is
+  set: such a run needs up to 45 on the test sets and would end unsettled. Left unset,
+  `max_iterations` is now 100 with `accept="hybrid:N"` or `"improve"`, and stays 10 with
+  `accept="all"`, the library default.
+- **`gaphack-refine --random-seed` is deprecated.** It never had an effect: seeds are taken
+  in a fixed order, so the same input always gives the same result. The option is still
+  accepted, with a warning.
+- **The nearest thing to the 0.7.x algorithm** is `--distance spoa --accept all
+  --no-split-pass --no-placement --no-fallback-cut --max-scope-size 300 --search-method blast
+  --max-iterations 10 --min-split-mismatches 3 --hp-normalize-min-length 1
+  --tie-break-epsilon 0`. It does not reproduce 0.7.x results: thresholds are whole numbers
+  of mismatches at each scope's median length, and this release's fixes to the clustering
+  algorithm and to medoids still apply. On a 334-sequence test set, 0.7.2 gave 32 clusters
+  and this command 36, with an adjusted Rand index of 0.915 between the two. Without the last
+  five options, which restore 0.7.x defaults, the index was 0.541. The `refine_clusters`
+  library call keeps the 0.7.x algorithm by default.
+
+### Removed
+- **`gaphack-refine --renumber`.** It did nothing: clusters were always renumbered by size
+  unless `--preserve-ids` was given, and they still are. A command line that passes it now
+  stops with "unrecognized arguments"; remove the option.
+
+### Fixed
+
+#### Clustering algorithm (`gaphack`, and every scope of `gaphack-refine`)
+- **max_lump is now enforced for size-asymmetric merges**: The Phase 2 merge gate
+  previously computed its percentile over the pooled merged-cluster distances
+  (intra + inter), so a large cluster could absorb a small distant cluster — the
+  few large inter-cluster distances vanished into the percentile. A degenerate
+  full lump could then win selection with a default gap of 0.0 despite requiring
+  merges well beyond `--max-lump`. The gate now uses the percentile of the
+  distances *between* the two clusters, consistent with Phase 1 linkage and the
+  documented behavior. Results may contain more clusters than before for datasets
+  where a large cluster previously swallowed small distant ones.
+- **Initial Phase 2 configuration is now a selection candidate**: The clustering
+  state entering Phase 2 was never seeded into best-config tracking, so a correct
+  partition (e.g. two clean species separated by less than `--max-lump`) could be
+  lost to the merge path and replaced by a single merged cluster with gap 0.0.
+- Clusters with no measurable inter-cluster distances (all comparisons NaN) are
+  now kept split instead of treated as merge candidates at distance 0.0.
+
+#### `gaphack` and `gaphack-blast`
+- **`gaphack -o folder/name` no longer fails when the folder does not exist.** The run used to
+  stop only after clustering had finished. The folder is now created at the start. A path ending
+  in `/` is a folder, and the files in it are named after the input.
+- **`gaphack --target` accepts `--target-percentile` with the default gap method.** It was
+  rejected unless `--gap-method global` was also given, although target mode takes the
+  percentile for its linkage and gap whatever the gap method.
+
+#### `gaphack-refine`
+- **gaphack-refine could lose sequences when resumed from a checkpoint.** A resumed run numbered
+  its new clusters from 1 again, and a new cluster given the id of a live one replaced it. The
+  replaced cluster's sequences were missing from the output, and the run still reported success.
+  On a 4,610-sequence test set stopped after 4 iterations and resumed, 45 sequences were lost.
+  The same happened to output written with `--preserve-ids` and refined again. Releases 0.7.x
+  have the same code. Numbering now continues above every id in use, a new cluster can no
+  longer replace a live one, and a run stops with an error if any input sequence is missing
+  from its result. The resumed test run now ends with the same clusters as the uninterrupted one.
+- **gaphack-refine dropped the sequences of `unassigned.fasta`.** The file's records were read
+  without their sequences, so `unassigned.fasta` was written empty. They now pass through to
+  the output unchanged, also with `--organism`.
+- **gaphack-refine could report convergence without having examined every neighborhood**:
+  within an iteration, a cluster whose neighborhood another scope already covers is left for
+  the next iteration. When an iteration changed nothing, the run stopped as converged, although
+  the clusters left waiting had not been examined on the final result. An unchanged iteration is
+  now followed by one that examines them, and the run is converged only if that changes nothing
+  either; otherwise refinement continues. Runs take more iterations, counted toward
+  `--max-iterations`: on six ITS test sets of 334 to 21,839 sequences, 5, 13, 6, 13, 26 and 45
+  instead of 4, 8, 5, 6, 13 and 17. Three of the sets end with the same clusters. On the other
+  three the clusters cut 3, 7 and 8 more supertree clades (each within its bootstrap interval),
+  with equal or slightly better agreement with curated names. With `--accept all` (the previous
+  algorithm) the first unchanged iteration still ends the run: nothing there stops a change
+  found afterwards from starting a new cycle. With saved distances the six runs now take
+  about 2 s, 12 s, 18 s, 37 s, 5 minutes and 8 minutes, side by side on an 18-core machine. A
+  first run also aligns the pairs, and costs 0.05, 0.29, 0.24, 0.71, 1.9 and 3.3 core-hours
+  in all.
+- **gaphack-refine resolves input clusters that share a sequence the same way every time.**
+  Whether such a neighborhood counted as changed depended on the order of a set, which Python
+  varies from run to run. On a 9-cluster input with two shared sequences, five of six runs
+  failed with conflicts remaining or ran to the iteration limit. Clusters that share a sequence
+  now always count as a change to apply.
+- **gaphack-refine with `--close-mismatches` above `--max-lump-mismatches` could miss a change.**
+  A neighborhood's result that only regrouped its context clusters, which never move, was
+  applied anyway and gave the unchanged clusters new ids. A cluster waiting to be examined could
+  then be taken for one already examined, or a real change beside it could be dropped, and the
+  run reported convergence. Such a result is no longer applied. Runs at the default, where
+  close equals max-lump and there are no context clusters, are not affected: six ITS test sets
+  give the same clusters as before.
+- **gaphack-refine no longer changes context clusters.** Clusters between max-lump and the
+  close threshold are in a scope only to show where the next species lies. In 0.7.x a scope's
+  result replaced them like any other cluster of the scope. They now stay as they are.
+- **gaphack-refine left its search databases behind**: every refinement iteration wrote a
+  BLAST or vsearch database of cluster medoids to `gaphack_knn_cache` in the system's
+  temporary directory and never removed it, and runs at the same time shared that directory.
+  Each database now lives in its own temporary directory, removed as soon as the proximity
+  graph is built.
+- **gaphack-refine reported convergence on the last allowed iteration as hitting the
+  iteration limit**: a run that converged exactly on iteration `--max-iterations` logged a
+  "without convergence" warning and returned `convergence_reason: iteration_limit`. It now
+  returns `ami_convergence`.
+- **A cluster's medoid could depend on the order of its members**: medoids were computed
+  from the members in whatever order they were listed, and SPOA's alignment (and ties in
+  total distance) depend on that order. On a 300-sequence Russula test set, 12 of 20
+  species groups got different medoids under different member orders. Since 0.7.1, medoids
+  are reused across refinement iterations by membership, so whichever order came first
+  stuck. Medoids are now always computed from the members in input order, so a medoid
+  depends only on which sequences are in the cluster.
+- **`gaphack-refine --search-method vsearch` could crash on a cluster with no neighbor.**
+  vsearch reports a query without hits as a row with `*` for the target, and that row was
+  read as a hit. Such rows are now skipped.
+
+#### All tools
+- **Clearer messages when something is missing.** gaphack-refine without vsearch printed a
+  traceback, and the options it suggested needed vsearch too; it now says what to install, and
+  that `--search-method blast --distance spoa --accept all --no-split-pass --no-placement` runs
+  on BLAST+ and SPOA alone. `gaphack` and `gaphack-blast` without SPOA now say that SPOA was not
+  found, instead of blaming divergent sequences. A missing or empty input folder, and thresholds
+  that contradict each other, are reported in one line without a traceback.
 
 ### Documentation
 - Documented low-coverage "bridge" sequences (e.g. conserved-region-only partials)
@@ -272,7 +346,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   merge path.
 - Documented gap-model sensitivity for mixed-span inputs (full-ITS + ITS2-only in
   one MSA): linear vs affine SPOA penalties shift identities by up to ~0.09
-  through the pipeline on the new Balsamia CA01 fixture.
+  through the pipeline on the new Balsamia CA01 fixture. SPOA is run with its default
+  penalties, as in 0.7.x.
+- The README no longer says that every homopolymer length difference is ignored, that the
+  scoring cannot be changed, or that a failed SPOA alignment falls back to pairwise
+  alignment; none of these is true of this release. It now describes strand orientation
+  (`--organism`), and gaphack-refine's distances as the pairwise ones they are by default.
 
 ### Tests
 - Regression tests for max_lump gate enforcement and initial-config tracking
@@ -280,6 +359,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Mixed-span distance characterization tests with vendored Balsamia CA01 fixture
   (`tests/test_utils.py::TestMixedSpanDistances`,
   `tests/test_data/balsamia_ca01_v0617.fasta`).
+- The gaphack-refine integration test starts the command through the running interpreter
+  (`python -m gaphack.refine_cli`), so it tests this installation and not whichever
+  `gaphack-refine` comes first on the PATH.
 
 ## [0.7.2] - 2026-11-19
 

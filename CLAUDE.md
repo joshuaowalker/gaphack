@@ -16,7 +16,12 @@ This file contains development notes and future considerations for the gapHACk p
 - **Neighborhoods without a barcode gap**: `refine_nogap.py` (merge of gapless clusters, pieces, per-cluster width and gap)
 - **Target mode**: `target_clustering.py`
 - **Refinement orchestration**: `cluster_refinement.py` (iterative neighborhood-based refinement)
+- **Refinement stages** (CLI defaults since 0.8.0): `refine_distances.py` (context-free pairwise
+  distances and their cache), `refine_thresholds.py` (whole-mismatch thresholds),
+  `refine_acceptance.py` (which scope results are kept), `refine_final.py` (split pass,
+  singleton placement), `refine_partials.py` (set-aside and placement of partials)
 - **Refinement types**: `refinement_types.py` (ClusterIDGenerator, ProcessingStageInfo, cluster ID utilities)
+- **BLAST result analysis**: `blast_analysis.py` (`BlastAnalyzer`), `blast_cli.py` (gaphack-blast)
 - **CLI entry points**: `cli.py` (main gaphack), `refine_cli.py` (gaphack-refine), `analyze_cli.py` (gaphack-analyze)
 - **Distance computation**: `distance_providers.py` (MSACachedDistanceProvider, PrecomputedDistanceProvider)
 - **Cluster proximity**: `cluster_graph.py` (ClusterGraph with BLAST K-NN)
@@ -35,10 +40,13 @@ This file contains development notes and future considerations for the gapHACk p
   fixed-threshold layers downstream.
 
 ### Testing
-- **Comprehensive test suite** with integration, performance, and quality tests
-- **Real biological data**: 1,429 Russula sequences with ground truth
-- **Performance baselines**: See [Performance Baselines](#performance-baselines)
-- **Quality metrics**: ARI >0.85, Homogeneity >0.90, Completeness >0.85
+- **Test suite**: about 830 tests, most of them unit tests on small constructed inputs; see
+  [Testing Infrastructure](#testing-infrastructure)
+- **Real biological data**: Russula ITS subsets in `tests/test_data/`, 1,429 sequences in `examples/data/`
+- **Quality and speed are not checked by the suite.** They are measured by a fidelity
+  harness and reported in the CHANGELOG. The harness is not part of this repository: it
+  needs reference data that is not public. In the maintainer's checkout it is a separate
+  local repository at `experiments/fidelity/`, which this repository ignores
 
 ## Algorithm Development History
 
@@ -204,7 +212,7 @@ Both must leave distances bit-identical; `tests/test_pair_scoring.py` checks eac
 `adjusted_identity.score_alignment()`.
 
 #### Distance Cache in Core Algorithm
-The multiprocessing implementation uses a specialized `DistanceCache` class (`core.py:171`):
+The multiprocessing implementation uses a specialized `DistanceCache` class (`core.py`):
 - Maintains persistent worker caches across parallel operations
 - Uses offset-based coordinate mapping for efficient workload distribution
 - Enables ~4x speedup with 8 cores (200→800 steps/second)
@@ -216,8 +224,9 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
 **Purpose**: Optimize clustering quality through iterative neighborhood-based refinement
 
 **Key Components**:
-- `iterative_refinement()` (`cluster_refinement.py`): Main refinement loop using proximity graph
-- `refine_scope_with_gaphack()`: Runs full gapHACk on seed + neighborhood
+- `refine_clusters()` (`cluster_refinement.py`): Entry point: distances, refinement loop, final stages
+- `iterative_refinement()`: Main refinement loop using proximity graph
+- `apply_full_gaphack_to_scope_with_metadata()`: Runs full gapHACk on seed + neighborhood
 - `build_refinement_scope()`: Builds seed cluster + neighbors within max_lump + context
 
 **Refinement Process**:
@@ -226,8 +235,8 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
    - Find nearby clusters within max_lump
    - Expand context beyond max_lump (gradient area)
    - Run full gapHACk on combined scope
-   - Update clusters if changed
-3. Iterate until convergence (AMI change < threshold)
+   - Update clusters if changed (and if the acceptance rule keeps the result)
+3. Iterate until an iteration changes nothing (see Convergence Criteria)
 
 **Convergence Criteria**:
 - An iteration that changes nothing (AMI = 1.0), with every seed's own scope examined on those
@@ -239,7 +248,8 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
   library default) the first unchanged iteration ends the run as before, because a change found
   while confirming would restart the cycling (small set: 3 iterations before, the limit of 20
   with confirmation)
-- Maximum iterations reached (CLI default 100, library default 10): reported as `iteration_limit`,
+- Maximum iterations reached (CLI default 100; library default 10 with `accept="all"`, 100 with
+  an acceptance rule, since a rule needs the extra iterations to settle): reported as `iteration_limit`,
   also when only the confirming iteration is missing. The limit is a safety net, not a setting to
   tune: a run stopped by it is not near its settled result (Cortinariaceae at iteration 20 had
   strong ARI 0.880, settled at iteration 26 with 0.832). The fidelity sets need 5 to 45 iterations
@@ -247,7 +257,7 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
 **Refinement Configuration** (`cluster_refinement.py::RefinementConfig`):
 - `max_full_gaphack_size` (300): Maximum sequences for full gapHACk refinement
 - `close_threshold`: Distance threshold for finding nearby clusters
-- `max_iterations` (10): Maximum refinement iterations
+- `max_iterations` (10, or 100 when `accept` is not "all"): Maximum refinement iterations
 - `k_neighbors` (20): K-NN graph parameter
 - `search_method` ("blast"): BLAST or vsearch for proximity graph
 - `random_seed`: ignored; the seed order is fixed (`--random-seed` is deprecated and has no effect)
@@ -260,7 +270,10 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
   clusters, seed and neighbour ties, final stages) goes through `content_ranks` /
   `cluster_ranks` in `cluster_refinement.py` or `PairwiseDistanceStore.rank`
 - The saved distance cache (`--distance-cache`) is trusted only for the same sequences,
-  settings, `DISTANCE_VERSION` and `scorer_versions()` (adjusted-identity and Biopython). Bump
+  settings, `DISTANCE_VERSION` and `scorer_versions()` (adjusted-identity and Biopython). Its
+  near lists are reused only under the same `NEAR_VERSION` and `near_search_versions()`
+  (vsearch and edlib, which choose the candidate pairs); otherwise they are rebuilt from the
+  saved distances. Bump
   `DISTANCE_VERSION` with any change to alignment or scoring in `refine_distances.py`: a cache
   written by development code under the same number loads silently, and that has already
   contaminated baselines once (about 0.4% of distances off by 1-3 mismatches)
@@ -371,13 +384,20 @@ The `ProcessingStageInfo` dataclass (`refinement_types.py`) provides comprehensi
 
 ## Testing Infrastructure
 
-### Comprehensive Test Suite
-**Test Organization** (custom pytest markers):
-- `@pytest.mark.integration`: End-to-end pipeline tests
-- `@pytest.mark.performance`: Performance regression tests
-- `@pytest.mark.memory`: Memory usage and scaling tests
-- `@pytest.mark.scalability`: Algorithm complexity validation
-- `@pytest.mark.quality`: Biological relevance and quality metrics
+### Test Suite
+`pytest` runs about 830 tests in one to two minutes. Most are unit tests on small constructed
+inputs; about 20 carry `@pytest.mark.integration` and run a command or the refinement loop on
+a Russula subset. The suite needs SPOA, vsearch and BLAST+ on the PATH (tests that need a
+missing program are skipped or fail, depending on the test).
+
+**Markers** (declared in `pyproject.toml`):
+- `integration`, `slow`: in use
+- `quality`: one test, skipped (it was never given its ground-truth scoring)
+- `performance`, `memory`, `scalability`: declared, no test carries them
+
+The modules that used them (`test_phase4_integration.py`, `test_phase4_quality.py`) were removed
+in October 2025 together with gaphack-decompose; `tests/PHASE4_SUMMARY.md` and
+`tests/BASELINE_UPDATE.md` describe that earlier suite and are kept as history.
 
 ### Real Biological Validation
 **Russula Dataset**: 1,429 fungal ITS sequences with 143 ground truth groups
@@ -394,22 +414,28 @@ The `ProcessingStageInfo` dataclass (`refinement_types.py`) provides comprehensi
 - `tests/test_data/russula_300.fasta` (300 sequences, older subset)
 
 ### Performance Baselines
-**Established Thresholds** (for regression detection):
-- 100 sequences: <60 seconds
-- 300 sequences: <300 seconds (5 minutes)
-- 500 sequences: <600 seconds (10 minutes)
-- Full dataset (1,429): <600 seconds with optimizations
-- Memory usage: <4GB for full dataset
+No test checks run time or memory. The limits once listed here (100 sequences under 60 s, 500
+under 10 minutes, the full Russula file under 4 GB) came from the removed phase-4 tests and
+are far above current run times: `gaphack --gap-method global` on 500 sequences takes about
+8 s, most of it the alignment. Measure before and after a change instead (the CHANGELOG
+entries for 0.8.0 show the form).
 
 ### Quality Metrics
-**Empirically Validated Thresholds**:
-- **ARI (Adjusted Rand Index)**: >0.85 (empirical: 0.948)
-- **Homogeneity**: >0.90 (empirical: 0.972)
-- **Completeness**: >0.85 (empirical: 0.969)
-- **Taxonomic coherence**: Mean purity >85%
-- **Geographic signal**: 30-90% (balanced expectation)
-
-**See**: `tests/PHASE4_SUMMARY.md` for comprehensive testing documentation
+No test checks agreement with names either. The figures once listed here (ARI 0.948,
+homogeneity 0.972, completeness 0.969 on the 300-sequence Russula subset) were measured on an
+early version, at the old homopolymer setting and thresholds, and nothing enforces them now.
+Current quality evidence:
+- **gaphack-refine**: the fidelity harness (outside this repository, see Testing in the
+  Quick Reference) scores a run against a
+  supertree of the same sequences (well-supported clades cut) and against curated names
+  (ARI, per-name F1), with bootstrap intervals; `score_levels.py` scores both output levels
+- **gaphack and gaphack-blast**: the measurements behind the default thresholds (section
+  "Default Thresholds of the Core Tools" above, and "Default thresholds" in the README)
+- **The Russula files carry some records on the reverse strand** (21 of 1,429 in
+  `examples/data/Russula_INxx.fasta`, 6 of 500 in `russula_diverse_500.fasta`, 2 of 50 in
+  `russula_diverse_50.fasta`, by pyitsx). On the 50-sequence file the two form a cluster of
+  their own unless `--organism F` is given, so agreement with header names on these files is
+  probably capped below 1 in every comparison. Not measured on the larger files
 
 ### Testing Best Practices
 - Gap-based greedy with gap heuristic is functionally equivalent to beam search with beam_width=1
@@ -420,15 +446,12 @@ The `ProcessingStageInfo` dataclass (`refinement_types.py`) provides comprehensi
 
 ## Future Work and Experimental Features
 
-### Incremental Clustering (Partial Implementation)
-The refinement system includes infrastructure for incremental/streaming clustering:
-- `incremental_search_distance` parameter in `RefinementConfig`
-- `max_closest_clusters` limit for local refinement scope
-- Designed for scenarios where new sequences are added to existing clustering
+### Incremental Clustering (Not Implemented)
+Adding new sequences to an existing clustering without refining all of it. Nothing in the code
+supports this yet: the `incremental_search_distance` and `max_closest_clusters` parameters
+that earlier notes described do not exist in `RefinementConfig`.
 
-**Current Status**: Infrastructure present but not fully implemented
 **Use Case**: Online clustering where sequences arrive over time
-**Implementation Location**: `cluster_refinement.py` (configuration only)
 
 **Design Considerations**:
 - New sequences can be assigned to existing clusters via proximity search
@@ -475,9 +498,10 @@ The refinement system includes infrastructure for incremental/streaming clusteri
 ### Performance Optimization Opportunities
 
 **Potential Improvements**:
-1. **Parallel BLAST operations**: Currently sequential BLAST calls
-   - Could parallelize neighborhood discovery across multiple targets
-   - Would improve refinement iteration speed
+1. **Proximity graph per iteration**: every refinement iteration searches all cluster
+   medoids again (BLAST or vsearch, up to 8 threads)
+   - Reusing the previous graph where no cluster changed might shorten late iterations,
+     when few clusters change. Not measured
 
 2. **Incremental medoid updates**: Done - `iterative_refinement` passes one
    `medoid_computation_cache` to every `ClusterGraph` it builds, so only clusters
