@@ -1006,6 +1006,7 @@ class TestNearestCluster:
 
     def _analyze(self, matrix, **kwargs):
         n = len(matrix)
+        kwargs.setdefault("target_percentile", 100)     # these cases were built for complete linkage
         analyzer = BlastAnalyzer(min_split=0.005, max_lump=0.02, show_progress=False, **kwargs)
         with patch('gaphack.blast_analysis.PairwiseDistanceProvider',
                    return_value=_MatrixProvider(matrix)):

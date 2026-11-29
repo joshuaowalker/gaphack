@@ -357,7 +357,7 @@ class BlastAnalyzer:
     def __init__(self,
                  min_split: float = 0.01,
                  max_lump: float = 0.02,
-                 target_percentile: int = 100,
+                 target_percentile: int = 95,
                  show_progress: bool = True,
                  find_nearest_cluster: bool = False,
                  hp_normalize_min_length: int = 6,
@@ -370,7 +370,8 @@ class BlastAnalyzer:
                 default 0.01, was 0.005 before 0.8.0)
             max_lump: Maximum distance to lump clusters (sequences farther are split)
             target_percentile: Percentile for linkage and gap optimization
-                (default: 100 for complete linkage)
+                (default: 95, as in gaphack --target; 100 is complete linkage, the default
+                before 0.8.0)
             show_progress: Whether to show progress bars
             find_nearest_cluster: Also grow the cluster nearest to the query cluster and
                 compare the two (see NearestClusterResult)

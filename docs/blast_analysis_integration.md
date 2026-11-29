@@ -298,8 +298,9 @@ The **medoid** is the sequence with minimum total distance to all other cluster 
 ### Cluster Membership Decision
 
 A sequence is classified as `in_query_cluster: true` if:
-1. Its **maximum** distance to any cluster member is within threshold (complete linkage;
-   with `--target-percentile P`, the Pth percentile of those distances)
+1. The **95th percentile** of its distances to the cluster's members is within threshold
+   (`--target-percentile P` takes the Pth percentile; 100 is the maximum, complete linkage,
+   which was the default before 0.8.0)
 2. Adding it doesn't destroy the barcode gap
 
 The algorithm explores all possible merges up to `max_lump` and returns the configuration
@@ -313,7 +314,7 @@ wider gap.
 |-----------|---------|----------|--------|
 | `min_split` | 0.01 (99.0%) | `--min-split` | Sequences within this distance always merge |
 | `max_lump` | 0.02 (98.0%) | `--max-lump` | Sequences beyond this distance never merge |
-| `target_percentile` | 100 | `--target-percentile` | Linkage/gap percentile; 100 is complete linkage (`gaphack --target` uses 95) |
+| `target_percentile` | 95 | `--target-percentile` | Linkage/gap percentile, as in `gaphack --target`; 100 is complete linkage, the default before 0.8.0 |
 | `find_nearest_cluster` | False | `--nearest-cluster` | Also form and report the nearest cluster |
 | `distance_method` | `"affine"` | `--distance` | How pairs are aligned; see [Alignment and Speed](#alignment-and-speed) |
 
@@ -350,9 +351,9 @@ On 480 simulated result pages, one core:
 | 50 hits | 1.5 s at the median, 2.6 s for 19 pages in 20, 3.8 s at most | 0.1 s |
 | 100 hits | 3.5 s at the median, 10 s for 19 pages in 20, 14 s at most | 0.3 s, 0.6 s at most |
 
-The clusters are about the same. At `target_percentile=95`, F1 against the query's curated name
-was 0.903 with either; at 100 it was 0.912 against 0.900, and the two gave the same cluster on
-431 of the 480 pages. So where response time matters more than agreement with the other tools,
+The clusters are about the same. At the default `target_percentile=95`, F1 against the query's
+curated name was 0.903 with either, and the two gave the same cluster on 408 of the 480 pages;
+at 100 it was 0.912 against 0.900. So where response time matters more than agreement with the other tools,
 `distance_method="spoa"` (`--distance spoa`) is a reasonable choice. It needs SPOA installed,
 and its distances depend on the order of the hits.
 
