@@ -352,6 +352,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scoring cannot be changed, or that a failed SPOA alignment falls back to pairwise
   alignment; none of these is true of this release. It now describes strand orientation
   (`--organism`), and gaphack-refine's distances as the pairwise ones they are by default.
+- Removed `tests/PHASE4_SUMMARY.md` and `tests/BASELINE_UPDATE.md`. They described test
+  modules that were removed in 2025, and run-time and quality thresholds that no test checks.
 
 ### Tests
 - Regression tests for max_lump gate enforcement and initial-config tracking
