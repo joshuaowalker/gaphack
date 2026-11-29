@@ -11,7 +11,8 @@ from typing import List, Dict, Optional, Any, Tuple
 import numpy as np
 
 from .target_clustering import TargetModeClustering
-from .distance_providers import MSACachedDistanceProvider, SubsetDistanceProvider
+from .distance_providers import (MSACachedDistanceProvider, PairwiseDistanceProvider,
+                                 SubsetDistanceProvider)
 from .utils import MSAAlignmentError
 
 logger = logging.getLogger(__name__)
@@ -203,6 +204,9 @@ class BlastAnalysisResult:
     # Linkage/gap percentile used to grow the cluster(s)
     target_percentile: Optional[int] = None
 
+    # How pairs were aligned: "affine" (each pair on its own) or "spoa" (one alignment of all)
+    distance_method: str = "affine"
+
     # Nearest cluster (only when requested; None if none could be formed)
     nearest_cluster_requested: bool = False
     nearest_cluster: Optional[NearestClusterResult] = None
@@ -249,6 +253,7 @@ class BlastAnalysisResult:
                 "max_lump": self.max_lump,
                 "target_percentile": self.target_percentile,
                 "normalization_length": self.normalization_length,
+                "distance_method": self.distance_method,
                 "identity_metric": self.distance_metric,
                 "warnings": self.warnings,
                 "histograms": {
@@ -355,7 +360,8 @@ class BlastAnalyzer:
                  target_percentile: int = 100,
                  show_progress: bool = True,
                  find_nearest_cluster: bool = False,
-                 hp_normalize_min_length: int = 6):
+                 hp_normalize_min_length: int = 6,
+                 distance_method: str = "affine"):
         """
         Initialize the BLAST analyzer.
 
@@ -370,11 +376,18 @@ class BlastAnalyzer:
                 compare the two (see NearestClusterResult)
             hp_normalize_min_length: Homopolymer length differences in runs shorter than this
                 count as edits (adjusted-identity's hp_normalize_min_length)
+            distance_method: "affine" (default) aligns every pair on its own, in this process,
+                when the analysis first needs it: a distance does not depend on the other
+                sequences or on their order, and no external program is needed. "spoa" reads
+                all distances from one SPOA alignment of the input, as releases before 0.8.0
+                did: several times faster on a page of hits, but dependent on input order.
 
         Raises:
             ValueError: If min_split or max_lump are negative, if min_split >= max_lump,
-                or if target_percentile is not in 1-100
+                if target_percentile is not in 1-100, or if distance_method is not one of the two
         """
+        from .utils import check_distance_method
+        self.distance_method = check_distance_method(distance_method)
         if min_split < 0:
             raise ValueError("min_split must be non-negative")
         if max_lump < 0:
@@ -415,14 +428,19 @@ class BlastAnalyzer:
 
         warnings = []
 
-        # Create MSA-based distance provider
-        try:
-            logger.info(f"Creating MSA for {len(sequences)} sequences...")
-            distance_provider = MSACachedDistanceProvider(sequences, headers,
-                                                             hp_normalize_min_length=self.hp_normalize_min_length)
-        except MSAAlignmentError as e:
-            logger.error(f"MSA alignment failed: {e}")
-            return self._create_alignment_error_result(sequences, headers, str(e))
+        if self.distance_method == "affine":
+            # Each pair is aligned on its own when it is first needed; nothing can fail here
+            distance_provider = PairwiseDistanceProvider(
+                sequences, headers, hp_normalize_min_length=self.hp_normalize_min_length)
+        else:
+            # One SPOA alignment of all sequences
+            try:
+                logger.info(f"Creating MSA for {len(sequences)} sequences...")
+                distance_provider = MSACachedDistanceProvider(sequences, headers,
+                                                                 hp_normalize_min_length=self.hp_normalize_min_length)
+            except MSAAlignmentError as e:
+                logger.error(f"MSA alignment failed: {e}")
+                return self._create_alignment_error_result(sequences, headers, str(e))
 
         # Run target mode clustering with query as seed
         logger.info("Running target mode clustering...")
@@ -546,7 +564,8 @@ class BlastAnalyzer:
             inter_cluster_histogram=inter_histogram,
             target_percentile=self.target_percentile,
             nearest_cluster_requested=self.find_nearest_cluster,
-            nearest_cluster=nearest
+            nearest_cluster=nearest,
+            distance_method=self.distance_method
         )
 
     def _closest_outsider(self,
@@ -923,7 +942,8 @@ class BlastAnalyzer:
             distance_metric="MycoBLAST-adjusted (homopolymer-normalized, indel-normalized)",
             warnings=["Insufficient data - need at least 2 sequences for analysis"],
             target_percentile=self.target_percentile,
-            nearest_cluster_requested=self.find_nearest_cluster
+            nearest_cluster_requested=self.find_nearest_cluster,
+            distance_method=self.distance_method
         )
 
     def _create_alignment_error_result(self,
@@ -965,7 +985,8 @@ class BlastAnalyzer:
             distance_metric="MycoBLAST-adjusted (homopolymer-normalized, indel-normalized)",
             warnings=[f"MSA alignment failed: {error_msg}"],
             target_percentile=self.target_percentile,
-            nearest_cluster_requested=self.find_nearest_cluster
+            nearest_cluster_requested=self.find_nearest_cluster,
+            distance_method=self.distance_method
         )
 
 
@@ -1036,6 +1057,8 @@ def format_text_output(result: BlastAnalysisResult) -> str:
     if result.target_percentile is not None:
         lines.append(f"target_percentile: {result.target_percentile}")
     lines.append(f"Normalization length: {result.normalization_length} bp")
+    lines.append("Alignment: " + ("each pair on its own (affine)" if result.distance_method == "affine"
+                                  else "one SPOA alignment of all sequences"))
     lines.append(f"Identity metric: {result.distance_metric}")
 
     if result.warnings:

@@ -14,7 +14,9 @@ from .utils import load_sequences_from_fasta, calculate_distance_matrix
 
 
 def calculate_intra_cluster_distances(sequences: List[str],
-                                      hp_normalize_min_length: int = 6) -> np.ndarray:
+                                      hp_normalize_min_length: int = 6,
+                                      distance_method: str = "affine",
+                                      num_threads: Optional[int] = 0) -> np.ndarray:
     """
     Calculate all pairwise distances within a cluster.
 
@@ -22,6 +24,9 @@ def calculate_intra_cluster_distances(sequences: List[str],
         sequences: List of DNA sequences
         hp_normalize_min_length: Shortest homopolymer run whose length differences are
             ignored (see calculate_distance_matrix)
+        distance_method: "affine" (every pair aligned on its own, the default) or "spoa"
+            (one alignment of the cluster); see calculate_distance_matrix
+        num_threads: Worker processes for the pairwise alignments (0: this process)
 
     Returns:
         1D array of pairwise distances (upper triangle, excluding diagonal)
@@ -30,7 +35,9 @@ def calculate_intra_cluster_distances(sequences: List[str],
         return np.array([])
 
     distance_matrix = calculate_distance_matrix(sequences,
-                                                hp_normalize_min_length=hp_normalize_min_length)
+                                                hp_normalize_min_length=hp_normalize_min_length,
+                                                distance_method=distance_method,
+                                                num_threads=num_threads)
     
     # Extract upper triangle (excluding diagonal)
     n = len(sequences)
@@ -43,7 +50,9 @@ def calculate_intra_cluster_distances(sequences: List[str],
 
 
 def calculate_inter_cluster_distances(cluster_sequences: List[List[str]],
-                                      hp_normalize_min_length: int = 6) -> np.ndarray:
+                                      hp_normalize_min_length: int = 6,
+                                      distance_method: str = "affine",
+                                      num_threads: Optional[int] = 0) -> np.ndarray:
     """
     Calculate all pairwise distances between different clusters.
 
@@ -51,6 +60,9 @@ def calculate_inter_cluster_distances(cluster_sequences: List[List[str]],
         cluster_sequences: List of sequence lists, one per cluster
         hp_normalize_min_length: Shortest homopolymer run whose length differences are
             ignored (see calculate_distance_matrix)
+        distance_method: "affine" (every pair aligned on its own, the default) or "spoa"
+            (one alignment of all the clusters together); see calculate_distance_matrix
+        num_threads: Worker processes for the pairwise alignments (0: this process)
 
     Returns:
         1D array of inter-cluster pairwise distances
@@ -71,7 +83,9 @@ def calculate_inter_cluster_distances(cluster_sequences: List[List[str]],
 
     # Calculate full distance matrix
     distance_matrix = calculate_distance_matrix(all_sequences,
-                                                hp_normalize_min_length=hp_normalize_min_length)
+                                                hp_normalize_min_length=hp_normalize_min_length,
+                                                distance_method=distance_method,
+                                                num_threads=num_threads)
     
     # Extract inter-cluster distances
     inter_distances = []

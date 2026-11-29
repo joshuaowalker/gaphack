@@ -94,7 +94,7 @@ class TestBlastAnalyzer:
         sequences = [f"SEQ{i}" for i in range(10)]
         headers = [f"seq{i}" for i in range(10)]
 
-        with patch('gaphack.blast_analysis.MSACachedDistanceProvider') as mock_class:
+        with patch('gaphack.blast_analysis.PairwiseDistanceProvider') as mock_class:
             mock_provider = create_mock_distance_provider(distance_matrix)
             mock_class.return_value = mock_provider
 
@@ -144,7 +144,7 @@ class TestBlastAnalyzer:
         sequences = ["SEQ0", "SEQ1"]
         headers = ["query", "hit1"]
 
-        with patch('gaphack.blast_analysis.MSACachedDistanceProvider') as mock_class:
+        with patch('gaphack.blast_analysis.PairwiseDistanceProvider') as mock_class:
             mock_provider = create_mock_distance_provider(distance_matrix)
             mock_class.return_value = mock_provider
 
@@ -177,7 +177,7 @@ class TestBlastAnalyzer:
         sequences = ["SEQ0", "SEQ1"]
         headers = ["query", "hit1"]
 
-        with patch('gaphack.blast_analysis.MSACachedDistanceProvider') as mock_class:
+        with patch('gaphack.blast_analysis.PairwiseDistanceProvider') as mock_class:
             mock_provider = create_mock_distance_provider(distance_matrix)
             mock_class.return_value = mock_provider
 
@@ -212,7 +212,7 @@ class TestBlastAnalyzer:
         sequences = ["SEQ0", "SEQ1", "SEQ2", "SEQ3"]
         headers = ["query", "hit1", "hit2", "hit3"]
 
-        with patch('gaphack.blast_analysis.MSACachedDistanceProvider') as mock_class:
+        with patch('gaphack.blast_analysis.PairwiseDistanceProvider') as mock_class:
             mock_provider = create_mock_distance_provider(distance_matrix)
             mock_class.return_value = mock_provider
 
@@ -238,11 +238,13 @@ class TestBlastAnalyzer:
         sequences = ["ATCGATCGATCG", "GCTAGCTAGCTA"]
         headers = ["query", "hit1"]
 
+        # Only one SPOA alignment of all sequences can fail; pairs aligned on their own cannot
+        analyzer = BlastAnalyzer(show_progress=False, distance_method="spoa")
         with patch('gaphack.blast_analysis.MSACachedDistanceProvider') as mock_provider:
             from gaphack.utils import MSAAlignmentError
             mock_provider.side_effect = MSAAlignmentError("SPOA failed")
 
-            result = self.analyzer.analyze(sequences, headers)
+            result = analyzer.analyze(sequences, headers)
 
             assert result.query_id == "query"
             assert result.query_cluster_size == 1
@@ -285,7 +287,7 @@ class TestBlastAnalyzer:
         sequences = ["SEQ0", "SEQ1", "SEQ2", "SEQ3"]
         headers = ["query", "hit1", "hit2", "hit3"]
 
-        with patch('gaphack.blast_analysis.MSACachedDistanceProvider') as mock_class:
+        with patch('gaphack.blast_analysis.PairwiseDistanceProvider') as mock_class:
             mock_provider = create_mock_distance_provider(distance_matrix)
             mock_class.return_value = mock_provider
 
@@ -317,7 +319,7 @@ class TestBlastAnalyzer:
         sequences = ["SEQ0", "SEQ1", "SEQ2", "SEQ3"]
         headers = ["query", "hit1", "hit2", "hit3"]
 
-        with patch('gaphack.blast_analysis.MSACachedDistanceProvider') as mock_class:
+        with patch('gaphack.blast_analysis.PairwiseDistanceProvider') as mock_class:
             mock_provider = create_mock_distance_provider(distance_matrix)
             mock_class.return_value = mock_provider
 
@@ -1005,7 +1007,7 @@ class TestNearestCluster:
     def _analyze(self, matrix, **kwargs):
         n = len(matrix)
         analyzer = BlastAnalyzer(min_split=0.005, max_lump=0.02, show_progress=False, **kwargs)
-        with patch('gaphack.blast_analysis.MSACachedDistanceProvider',
+        with patch('gaphack.blast_analysis.PairwiseDistanceProvider',
                    return_value=_MatrixProvider(matrix)):
             return analyzer.analyze([f"SEQ{i}" for i in range(n)], [f"seq{i}" for i in range(n)])
 

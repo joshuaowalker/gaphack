@@ -86,6 +86,7 @@ gaphack-blast input.fasta --format json
     "min_split": 0.01,
     "max_lump": 0.02,
     "normalization_length": 650,
+    "distance_method": "affine",
     "identity_metric": "MycoBLAST-adjusted (homopolymer-normalized, indel-normalized)",
     "warnings": [],
     "histograms": {
@@ -158,6 +159,7 @@ Human-readable report for debugging.
 | `max_lump` | float | Distance threshold above which sequences never merge |
 | `target_percentile` | int | Linkage/gap percentile used to grow the cluster(s) |
 | `normalization_length` | int | Median sequence length used for normalization |
+| `distance_method` | string | How pairs were aligned: `affine` (each pair on its own, the default) or `spoa` (one alignment of all sequences) |
 | `identity_metric` | string | Description of identity calculation method |
 | `warnings` | array | Any issues encountered during analysis |
 | `histograms` | object | Identity distribution histograms (see below) |
@@ -313,6 +315,7 @@ wider gap.
 | `max_lump` | 0.02 (98.0%) | `--max-lump` | Sequences beyond this distance never merge |
 | `target_percentile` | 100 | `--target-percentile` | Linkage/gap percentile; 100 is complete linkage (`gaphack --target` uses 95) |
 | `find_nearest_cluster` | False | `--nearest-cluster` | Also form and report the nearest cluster |
+| `distance_method` | `"affine"` | `--distance` | How pairs are aligned; see [Alignment and Speed](#alignment-and-speed) |
 
 **Tuning guidance**:
 - Decrease `min_split` for more conservative clustering (fewer false positives)
@@ -323,11 +326,38 @@ homopolymer run shorter than 6 counts as a mismatch, which puts close sequences 
 mismatches farther apart on ITS. On 480 simulated result pages (240 queries with their 50 or
 100 nearest sequences), F1 of the query's cluster against the query's curated name was 0.880
 in 0.7.2, 0.875 in 0.8.0 with 0.005 and 0.900 with 0.01. With `target_percentile=95` the three
-figures are 0.882, 0.883 and 0.903. The README's "Default thresholds" section has the details.
+figures are 0.882, 0.883 and 0.903. Those were measured with SPOA distances; with the default
+distances of 0.8.0 the last figures are 0.912 and 0.903. The README's "Default thresholds"
+section has the details.
 The thresholds are fractions of the median sequence length, so for sequences much longer than
-ITS set `min_split` to about 6 divided by the median length. To keep the 0.7.x distances and
-thresholds, pass `--hp-normalize-min-length 1 --min-split 0.005`, or
-`BlastAnalyzer(min_split=0.005, hp_normalize_min_length=1)`.
+ITS set `min_split` to about 6 divided by the median length. To keep the 0.7.x alignment,
+distances and thresholds, pass `--distance spoa --hp-normalize-min-length 1 --min-split 0.005`,
+or `BlastAnalyzer(min_split=0.005, hp_normalize_min_length=1, distance_method="spoa")`.
+
+## Alignment and Speed
+
+Since 0.8.0 every pair of sequences is aligned on its own (`distance_method="affine"`,
+`--distance affine`): an affine-gap pairwise alignment with free end gaps. A pair's mismatches
+then depend only on the two sequences, not on the other hits of the page or on their order,
+and they are the same as in the other gapHACk tools. No external program is needed.
+
+It is slower than the one SPOA alignment of the page that releases before 0.8.0 made. Only the
+pairs the analysis needs are aligned, about half the pairs of a page, in the calling process.
+On 480 simulated result pages, one core:
+
+| Page | `affine` (default) | `spoa` |
+|------|--------------------|--------|
+| 50 hits | 1.5 s at the median, 2.6 s for 19 pages in 20, 3.8 s at most | 0.1 s |
+| 100 hits | 3.5 s at the median, 10 s for 19 pages in 20, 14 s at most | 0.3 s, 0.6 s at most |
+
+The clusters are about the same. At `target_percentile=95`, F1 against the query's curated name
+was 0.903 with either; at 100 it was 0.912 against 0.900, and the two gave the same cluster on
+431 of the 480 pages. So where response time matters more than agreement with the other tools,
+`distance_method="spoa"` (`--distance spoa`) is a reasonable choice. It needs SPOA installed,
+and its distances depend on the order of the hits.
+
+Those pages had no two identical sequences. Identical sequences are aligned once, so a page of
+BLAST hits with many identical records costs less than these figures.
 
 ## Integration Patterns
 
@@ -474,20 +504,22 @@ def interpret_result(result: dict) -> str:
 |---------|---------|--------|
 | "Query has no close matches" | Query alone in cluster | Check query quality; may be novel species |
 | "N sequences had insufficient overlap" | Short/divergent sequences | May need to filter input |
-| "MSA alignment failed" | SPOA couldn't align sequences | Check for chimeras or non-homologous sequences |
+| "MSA alignment failed" | Only with `distance_method="spoa"`: SPOA couldn't align the sequences, or is not installed | Check for chimeras or non-homologous sequences |
 | "No sequences outside the query cluster; no nearest cluster" | `--nearest-cluster` with every sequence in the query cluster | None needed |
 | "No sequence outside the query cluster has usable distances to it; no nearest cluster" | `--nearest-cluster`, but every outside sequence lacks overlap with some member | May need to filter input |
 
 ### Exit Status
 
 The `gaphack-blast` command exits 0 when it wrote a result, including a result with warnings,
-and 1 when it could not: no sequences in the input, contradictory thresholds, or SPOA not
-installed. Without SPOA it writes nothing and says so on stderr (before 0.8.0 it exited 0 with
-the query alone in its cluster and an "MSA alignment failed" warning).
+and 1 when it could not: no sequences in the input, contradictory thresholds, or
+`--distance spoa` without SPOA installed. In that last case it writes nothing and says so on
+stderr (before 0.8.0, where SPOA was the only way, it exited 0 with the query alone in its
+cluster and an "MSA alignment failed" warning). The default distances need no SPOA.
 
-`BlastAnalyzer.analyze()` called from Python does not check for SPOA. An alignment that cannot
-be made, for whatever reason, gives a result with the "MSA alignment failed" warning, and the
-warning names a missing SPOA. Check `diagnostics.warnings` before using such a result.
+`BlastAnalyzer(distance_method="spoa").analyze()` called from Python does not check for SPOA.
+An alignment that cannot be made, for whatever reason, gives a result with the "MSA alignment
+failed" warning, and the warning names a missing SPOA. Check `diagnostics.warnings` before
+using such a result. With the default distances there is no such failure.
 
 ## Comparison with BLAST Identity
 
@@ -495,7 +527,7 @@ warning names a missing SPOA. Check `diagnostics.warnings` before using such a r
 
 | Aspect | BLAST | gaphack-blast |
 |--------|-------|---------------|
-| Alignment | Pairwise local | Multiple sequence (SPOA) |
+| Alignment | Pairwise local | Pairwise global with free end gaps (or one SPOA multiple alignment with `--distance spoa`) |
 | Gap handling | Affine gap penalty | Homopolymer normalization |
 | Normalization | Alignment length | Median sequence length |
 

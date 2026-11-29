@@ -67,7 +67,8 @@ def validate_fasta_files(fasta_paths: List[str]) -> List[Path]:
 
 
 def analyze_single_cluster(fasta_path: Path, hp_normalize_min_length: int = 6,
-                           organism: Optional[str] = None) -> Dict[str, Any]:
+                           organism: Optional[str] = None, distance_method: str = "affine",
+                           num_threads: Optional[int] = 0) -> Dict[str, Any]:
     """
     Analyze a single FASTA file as a cluster.
 
@@ -77,6 +78,8 @@ def analyze_single_cluster(fasta_path: Path, hp_normalize_min_length: int = 6,
         organism: ITSx organism group code. If given, the sequences are oriented to one
             strand first, and those found chimeric or not orientable are left out
             (counted in the result as 'n_discarded')
+        distance_method: "affine" (every pair aligned on its own, the default) or "spoa"
+        num_threads: Worker processes for the pairwise alignments (0: this process)
 
     Returns:
         Dictionary with cluster analysis results
@@ -106,7 +109,8 @@ def analyze_single_cluster(fasta_path: Path, hp_normalize_min_length: int = 6,
             logging.warning(f"{fasta_path.name}: {warning}")
 
     # Calculate intra-cluster distances
-    distances = calculate_intra_cluster_distances(sequences, hp_normalize_min_length=hp_normalize_min_length)
+    distances = calculate_intra_cluster_distances(sequences, hp_normalize_min_length=hp_normalize_min_length,
+                                                  distance_method=distance_method, num_threads=num_threads)
 
     # Calculate percentiles
     percentiles = calculate_percentiles(distances)
@@ -216,6 +220,23 @@ Examples:
              'Use 1 to normalize all HP length differences, as releases before 0.8.0 did.'
     )
 
+    parser.add_argument(
+        '--distance',
+        choices=['affine', 'spoa'],
+        default='affine',
+        help='How pairs of sequences are aligned (default: affine). affine aligns every pair on its '
+             'own (affine gaps, free end gaps): a distance does not depend on the other sequences '
+             'or on input order, and no external program is needed. spoa reads all distances from '
+             'one SPOA alignment, as releases before 0.8.0 did: much faster, but dependent on input '
+             'order, and SPOA must be installed.'
+    )
+    parser.add_argument(
+        '-t', '--threads',
+        type=int,
+        help='Number of worker processes for the pairwise alignments '
+             '(default: auto-detect, 0: single-process)'
+    )
+
     # Other options
     parser.add_argument(
         '-v', '--verbose',
@@ -258,7 +279,9 @@ Examples:
         for fasta_path in fasta_paths:
             result = analyze_single_cluster(fasta_path,
                                             hp_normalize_min_length=args.hp_normalize_min_length,
-                                            organism=args.organism)
+                                            organism=args.organism,
+                                            distance_method=args.distance,
+                                            num_threads=args.threads)
             cluster_results.append(result)
             
             if 'sequences' in result:
@@ -290,7 +313,8 @@ Examples:
         # Calculate global inter-cluster distances
         valid_cluster_sequences = [r['sequences'] for r in cluster_results if 'sequences' in r and len(r['sequences']) > 0]
         all_inter_distances = calculate_inter_cluster_distances(
-            valid_cluster_sequences, hp_normalize_min_length=args.hp_normalize_min_length)
+            valid_cluster_sequences, hp_normalize_min_length=args.hp_normalize_min_length,
+            distance_method=args.distance, num_threads=args.threads)
         
         # Calculate global statistics
         global_stats = {
@@ -344,7 +368,8 @@ Examples:
                 'analysis_parameters': {
                     'gap_percentiles': args.gap_percentiles,
                     'hp_normalize_min_length': args.hp_normalize_min_length,
-                    'organism': args.organism
+                    'organism': args.organism,
+                    'distance': args.distance
                 }
             }
             

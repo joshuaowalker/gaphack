@@ -756,28 +756,100 @@ def spoa_failure_reasons() -> str:
             "SPOA subprocess error, or incomplete alignment output")
 
 
+DISTANCE_METHODS = ("affine", "spoa")
+
+
+def check_distance_method(distance_method: str) -> str:
+    """The method, or a ValueError that names the two there are."""
+    if distance_method not in DISTANCE_METHODS:
+        raise ValueError(f"Unknown distance method {distance_method!r}: use 'affine' (every pair "
+                         f"aligned on its own, the default) or 'spoa' (one alignment of all sequences)")
+    return distance_method
+
+
+# With fewer pairs than this, starting worker processes costs more than it saves
+PAIRS_WORTH_A_POOL = 300
+
+
+def _pairwise_distance_matrix(sequences: List[str], show_progress: bool,
+                              hp_normalize_min_length: int, num_threads: Optional[int]) -> np.ndarray:
+    """All context-free pairwise distances of the sequences (see refine_distances)."""
+    from .refine_distances import PairwiseDistanceStore
+
+    n = len(sequences)
+    distance_matrix = np.zeros((n, n))
+    if n < 2:
+        return distance_matrix
+
+    rows, columns = np.triu_indices(n, k=1)
+    total = len(rows)
+    in_process = num_threads == 0 or total < PAIRS_WORTH_A_POOL
+    store = PairwiseDistanceStore([str(i) for i in range(n)], sequences, hp_normalize_min_length,
+                                  workers=num_threads or None, in_process=in_process)
+    where = "in this process" if in_process else f"on {store.workers} worker processes"
+    logging.info(f"Aligning every pair of {n} sequences ({store.n_rows} distinct) {where}; "
+                 f"normalization length (median): {store.length}bp")
+
+    pbar = None
+    if show_progress:
+        pbar = tqdm(total=total, desc="Calculating pairwise distances", unit=" comparisons")
+    try:
+        # In batches, only so that progress can be shown
+        batch = max(1000, total // 50)
+        for start in range(0, total, batch):
+            stop = min(start + batch, total)
+            distance_matrix[rows[start:stop], columns[start:stop]] = store.pair_distances(
+                rows[start:stop], columns[start:stop])
+            if pbar:
+                pbar.update(stop - start)
+    finally:
+        store.close()
+        if pbar:
+            pbar.close()
+
+    distance_matrix[columns, rows] = distance_matrix[rows, columns]
+    return distance_matrix
+
+
 def calculate_distance_matrix(sequences: List[str],
                             show_progress: bool = True,
-                            hp_normalize_min_length: int = 6) -> np.ndarray:
+                            hp_normalize_min_length: int = 6,
+                            distance_method: str = "affine",
+                            num_threads: Optional[int] = 0) -> np.ndarray:
     """
-    Calculate pairwise distance matrix for sequences using MSA-based scoring.
+    Calculate the pairwise distance matrix for sequences.
 
-    Uses SPOA to create a multiple sequence alignment, then scores all pairwise
-    distances based on the shared alignment space. This provides more consistent
-    alignment positions compared to independent pairwise alignments.
+    By default every pair is aligned on its own (``distance_method="affine"``: an affine-gap
+    pairwise alignment with free end gaps), so a pair's distance does not depend on the other
+    sequences or on their order. It is the distance of every gapHACk tool, and needs no
+    external program. It costs a few milliseconds per pair of full ITS sequences.
 
-    Uses standardized MycoBLAST-style adjustment parameters for all alignments.
+    ``distance_method="spoa"`` reads all distances from one SPOA multiple sequence alignment
+    instead, as releases before 0.8.0 did: far cheaper, but the distances depend on which
+    sequences are aligned together and on their order, and SPOA must be installed.
+
+    Both use standardized MycoBLAST-style adjustment parameters and divide the adjusted
+    mismatches by the median sequence length. A pair that cannot be scored is NaN.
 
     Args:
         sequences: List of DNA sequences as strings
         show_progress: Whether to show progress bar for distance calculations
+        hp_normalize_min_length: Shortest homopolymer run whose length differences are ignored
+        distance_method: "affine" (default) or "spoa"
+        num_threads: Worker processes for the pairwise alignments. 0 (default) aligns in
+            this process; None uses every core; N uses N. Worker processes need the calling
+            script to have a ``__main__`` guard (macOS and Windows). Ignored for "spoa".
 
     Returns:
         Numpy array of pairwise distances (n x n)
 
     Raises:
+        ValueError: If the distance method is not one of the two
         RuntimeError: If SPOA fails to create multiple sequence alignment
     """
+    if check_distance_method(distance_method) == "affine":
+        return _pairwise_distance_matrix(sequences, show_progress, hp_normalize_min_length, num_threads)
+
     n = len(sequences)
     distance_matrix = np.zeros((n, n))
 
