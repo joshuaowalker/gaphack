@@ -64,11 +64,11 @@ This workflow is useful for taxonomic investigations, quality control, or detail
 ### Core Clustering (`gaphack`)
 - **Local Gap Optimization**: Evaluates each cluster relative to its nearest neighbor using multi-percentile calculation [90, 95, 100] for robust species delimitation
 - **Global Gap Support**: Optional global gap method for comparison to literature (e.g., Wilson et al. 2023)
-- **MSA-based Distances**: Uses SPOA multiple sequence alignment for consistent distance calculations across all sequence pairs
+- **MSA-based Distances**: One SPOA multiple sequence alignment of the input gives every pairwise distance
 - **Target Mode**: Single-cluster focused clustering from seed sequences with `--target` parameter
 - **Percentile-based Linkage**: Uses percentile-based complete linkage (default 95th percentile) for robust merge decisions
 - **Two-phase Algorithm**: Fast initial clustering followed by gap-aware optimization to completion
-- **Multiprocessing**: Automatic parallelization using all available CPU cores (configurable with `-t` flag)
+- **Multiprocessing**: The local gap search uses all available CPU cores (configurable with `-t`)
 - **Progress Tracking**: Real-time progress bar with gap and cluster information
 - **Size-ordered Output**: Clusters numbered by size (largest first) for consistent results
 
@@ -81,7 +81,7 @@ This workflow is useful for taxonomic investigations, quality control, or detail
 - **Iteration Checkpointing**: Saves state every N iterations for long-running jobs
 - **Auto-resume**: Automatically detects and resumes from saved checkpoints
 - **Global Gap Metrics**: Tracks barcode gap quality across iterations for progress monitoring
-- **Deterministic Ordering**: Priority-based seed selection ensures reproducible refinement
+- **Deterministic Ordering**: Seeds are taken in a fixed order, so the same input always gives the same result
 - **Flexible Configuration**: Control scope size, iteration limits, and convergence thresholds
 
 ### Analysis Tools (`gaphack-analyze`)
@@ -102,13 +102,14 @@ This workflow is useful for taxonomic investigations, quality control, or detail
 
 ### Multiprocessing Capabilities
 
-gapHACk includes multiprocessing support for the gap-aware clustering phase:
+`gaphack` includes multiprocessing support for the gap-aware clustering phase with the local gap (the default):
 
-- **Automatic Parallelization**: Uses all available CPU cores by default
+- **Automatic Parallelization**: Uses all available CPU cores by default (releases before 0.8.0 used at most 4)
 - **Single-process Mode**: Use `-t 0` for single-threaded operation (ideal for library usage)
 - **Custom Thread Count**: Use `-t N` to specify number of worker processes
 - **Scalable Performance**: Achieves ~4x speedup with 8 cores (200→800 steps/second)
 - **Memory Efficient**: Persistent worker caches reduce initialization overhead
+- **Global gap**: `--gap-method global` runs in one process whatever `-t` says; it is fast without workers
 
 ```bash
 # Use all available cores (default)
@@ -150,6 +151,9 @@ gapHACk runs these programs, which pip does not install; they must be on your `P
 For example, `conda install -c bioconda spoa blast vsearch`, or on Debian/Ubuntu
 `sudo apt-get install spoa ncbi-blast+ vsearch`.
 
+Optional: `pip install "gaphack[orientation]"` adds pyitsx, which `--organism` uses to put all
+sequences on one strand (see [Strand Orientation](#strand-orientation)).
+
 ### From Source
 
 ```bash
@@ -163,13 +167,13 @@ pip install -e .
 Try gapHACk with example data:
 
 ```bash
-# Install the package
-pip install git+https://github.com/joshuaowalker/gaphack.git
+# Install the package (and SPOA, see External Tools above)
+pip install gaphack
 
 # Download example data
 wget https://raw.githubusercontent.com/joshuaowalker/gaphack/main/examples/data/collybia_nuda_test.fasta
 
-# Standard clustering (creates .cluster_001.fasta, .cluster_002.fasta, etc.)
+# Standard clustering (creates collybia_nuda_test.cluster_001.fasta, collybia_nuda_test.cluster_002.fasta, etc.)
 gaphack collybia_nuda_test.fasta
 
 # With detailed output and custom parameters
@@ -276,6 +280,8 @@ By default (`--distance affine`), gaphack-refine scores each pair with an affine
 - **Results do not depend on input order, on what the sequences are called, or on the names of the input cluster files**
 - **Only the pairs refinement needs are aligned** (about 2% of all pairs on a 21,839-sequence set), and `--distance-cache DIR` reuses them across runs
 
+A saved cache is used only for the same sequences and settings, and only under the versions of adjusted-identity and Biopython that wrote it, because another version of either may score a pair differently. Its lists of near neighbors also depend on vsearch and edlib, which choose the candidate pairs: under another version of either, the lists are built again from the saved distances. In each case the run says so.
+
 `--distance spoa` uses a SPOA multiple alignment for each scope instead.
 
 ##### Thresholds in Mismatches
@@ -320,11 +326,27 @@ After refinement, two final stages run:
 - **Split pass** (`--no-split-pass` to skip): re-clusters each cluster alone and keeps a split only if its parts are separated by a real P95 barcode gap. This recovers species that one scope-wide threshold kept together. It looks at clusters of up to `--split-max-size` sequences (default 300): it uses the local gap, which slows steeply with size, so this limit does not follow `--max-scope-size`.
 - **Singleton placement** (`--no-placement` to skip): moves a singleton into its nearest cluster when it is within `--max-lump-mismatches` and clearly closer to that cluster than to any other.
 
-To run the previous algorithm: `--distance spoa --accept all --no-split-pass --no-placement --no-fallback-cut --max-scope-size 300`. Its thresholds are still whole numbers of mismatches, applied at each scope's median length.
+##### The Previous Algorithm
+
+The nearest thing to gaphack-refine 0.7.x is:
+
+```bash
+gaphack-refine --input-dir clusters/ --output-dir refined/ \
+    --distance spoa --accept all --no-split-pass --no-placement --no-fallback-cut \
+    --max-scope-size 300 \
+    --search-method blast --max-iterations 10 --min-split-mismatches 3 \
+    --hp-normalize-min-length 1 --tie-break-epsilon 0
+```
+
+The first two lines of options turn off what 0.8.0 added to gaphack-refine and restore the earlier scope limit. The last two restore the other 0.7.x defaults: BLAST for the proximity graph, 10 iterations, a `--min-split` of 0.005 (3 mismatches on full ITS), the earlier homopolymer setting, and no tie-breaking. The command needs SPOA and BLAST+, not vsearch.
+
+This does not reproduce 0.7.x results. Thresholds are whole numbers of mismatches at each scope's median length, and the fixes of this release to the clustering algorithm and to cluster medoids still apply. On a 334-sequence test set, 0.7.2 gave 32 clusters and this command 36, with an adjusted Rand index of 0.915 between the two results. Without the last five options the index was 0.541.
 
 ##### Partial Sequences
 
 A short sequence covers few of the sites that separate species, so it can bridge species during clustering. `--set-aside-partials` leaves sequences shorter than 75% of the median length (or another fraction, `--set-aside-partials 0.6`) out of refinement, then places each in its clearly nearest cluster, using distances over the pair's own overlap. A partial without a clear nearest cluster stays a singleton, so a short type sequence is not attached to a name on weak evidence. Decisions are written to `partial_placements.tsv`. This is off by default because a length rule can also catch taxa whose full ITS is naturally short.
+
+##### Gap Method
 
 Refinement scopes default to the global gap (`--gap-method global`), while `gaphack` defaults to the local gap. On test sets of 4,610 sequences and up, the global gap agreed better with supertree clades and curated names during refinement. The global gap of a scope is computed from counts of each distinct distance, so a scope of a thousand sequences clusters in about a second. `--gap-method local` still sorts lists of all distances and slows steeply as scopes grow.
 
@@ -352,10 +374,10 @@ Checkpoints include:
 
 ##### Convergence Tracking
 
-The tool uses multiple convergence indicators:
-- **AMI (Adjusted Mutual Information)**: Measures clustering stability between iterations (0-1 scale)
-- **Global gap metrics**: Tracks barcode gap quality across all clusters
-- **Per-cluster convergence**: Detects when individual neighborhoods stabilize
+The tool tracks three things from iteration to iteration:
+- **AMI (Adjusted Mutual Information)**: Measures clustering stability between iterations (0-1 scale). This is what decides convergence
+- **Global gap metrics**: Tracks barcode gap quality across all clusters, for the summary report
+- **Unchanged neighborhoods**: A neighborhood whose result was unchanged is not clustered again until it changes
 
 Refinement continues until an iteration changes nothing (AMI = 1.0) or the maximum number of
 iterations is reached. Within an iteration, a cluster whose neighborhood another scope already
@@ -535,28 +557,48 @@ print(f"Created {len(clusters)} clusters: {[len(c) for c in clusters]}")
 
 ## Input Expectations
 
-gapHACk expects **locus-trimmed sequences** — for fungal ITS work, reads trimmed to the full ITS region (ITS1+5.8S+ITS2), e.g. via pyitsx/ITSx at intake. The algorithm itself is span-agnostic, but conserved SSU/LSU flanks left on some sequences dilute distances unevenly (flank match inflates identity for flanked pairs relative to trimmed ones), which distorts comparisons within a dataset. Trim once at intake with a pinned extractor version rather than at comparison time. Low-coverage fragments should also be excluded (see Known Limitation on bridge sequences above).
+gapHACk expects **locus-trimmed sequences** — for fungal ITS work, reads trimmed to the full ITS region (ITS1+5.8S+ITS2), e.g. via pyitsx/ITSx at intake. The algorithm itself is span-agnostic, but conserved SSU/LSU flanks left on some sequences dilute distances unevenly (flank match inflates identity for flanked pairs relative to trimmed ones), which distorts comparisons within a dataset. Trim once at intake with a pinned extractor version rather than at comparison time. Low-coverage fragments should also be excluded (see [Known Limitation: Low-Coverage "Bridge" Sequences](#known-limitation-low-coverage-bridge-sequences) below).
+
+### Strand Orientation
+
+All sequences must be on the same strand. A record on the reverse strand looks unrelated to its own species: in `tests/test_data/russula_diverse_50.fasta` two of the seven records of one species are reverse-complemented, and they come out as a cluster of their own.
+
+`--organism CODE` (on `gaphack`, `gaphack-refine` and `gaphack-blast`) orients the sequences before anything else, using [pyitsx](https://pypi.org/project/pyitsx/) with the ITSx profiles of that group (`F` for fungi). On that test file, `--organism F` puts all seven records in one cluster.
+
+- Sequences found on the reverse strand are reverse-complemented.
+- Sequences that pyitsx reports as chimeric, or cannot orient, are left out of the run and of the output. A warning names each one.
+- It needs the optional dependency, `pip install "gaphack[orientation]"`, and the ITSx HMM profiles that pyitsx reads.
+
+`gaphack-analyze` has no such option: orient its input beforehand.
 
 ## Distance Calculation
 
 gapHACk uses the `adjusted-identity` package with standardized MycoBLAST-style adjustment parameters:
 
-- **Homopolymer normalization**: Enabled - differences in homopolymer run lengths (e.g., AAA vs AAAA) are not counted as mismatches
+- **Homopolymer normalization**: a length difference between two homopolymer runs that are both 6 bases or longer is not counted (AAAAAA vs AAAAAAA). Where either run is shorter, it is a mismatch (AAA vs AAAA, AAAAA vs AAAAAA). `--hp-normalize-min-length N` sets the run length; see below
 - **IUPAC overlap handling**: Enabled - ambiguity codes treated as matches when they overlap (e.g., R matches A or G)
 - **Indel normalization**: Enabled - contiguous indels counted as single evolutionary events
 - **End skip distance**: 0 bases - no terminal region trimming
-- **Repeat motif detection**: Disabled (max length 0) - only homopolymers are normalized
+- **Repeat motifs**: only homopolymers (motif length 1) are normalized, not longer repeats
 
-These parameters are hardcoded based on empirical validation with fungal ITS sequences and cannot be changed via CLI parameters
+Only the homopolymer run length can be set from the command line. The other parameters are fixed, based on empirical validation with fungal ITS sequences.
+
+### Homopolymer Run Length
+
+Sequencing errors in homopolymers grow with the length of the run, so a length difference in a long run says little, while one in a short run is as reliable as any other difference. `--hp-normalize-min-length` (default 6, on `gaphack`, `gaphack-refine` and `gaphack-blast`) is the shortest run whose length differences are ignored. `gaphack-analyze` has no such option and always uses 6.
+
+Releases before 0.8.0 ignored every homopolymer length difference, which is `--hp-normalize-min-length 1`. Distances are larger under the new setting, about 2 mismatches for close pairs of ITS sequences, so thresholds chosen for 0.7.x do not carry over (see [Default thresholds](#default-thresholds)).
 
 ### MSA-based Distance Calculation
 
-For multi-sequence operations (core gaphack, gaphack-refine), distances are calculated using SPOA multiple sequence alignment:
+`gaphack`, `gaphack-analyze` and `gaphack-blast` align all their sequences once with SPOA and read every pairwise distance from that alignment:
 
-- **Consistency**: All sequence pairs within an alignment share the same gap placement
-- **Biological relevance**: MSA-based distances better reflect evolutionary relationships than independent pairwise alignments
-- **Performance**: One MSA (0.05s for 100 sequences) + fast scoring (0.1ms/pair) vs. many pairwise alignments (1ms/pair)
-- **Graceful fallback**: If SPOA fails, automatically falls back to pairwise alignment
+- **Consistency**: All sequence pairs share the same gap placement
+- **Performance**: One alignment is far cheaper than aligning every pair. For 500 ITS sequences, SPOA took about 9 seconds, and aligning all 124,750 pairs about 290 core-seconds
+- **Depends on input order**: SPOA adds sequences one at a time, so the same sequences in another order give slightly different distances, and sometimes different clusters (see [Default thresholds](#default-thresholds))
+- **No fallback**: If SPOA is missing or fails, the run stops with an error
+
+`gaphack-refine` does not use this by default. It aligns each pair on its own, so a pair's distance depends on nothing else (see [Context-free Distances](#context-free-distances)); `--distance spoa` gives it one SPOA alignment per scope.
 
 ### For Library Users
 
@@ -590,11 +632,13 @@ This approach is useful for:
 - `gap_method` (default: 'local'): Gap calculation method - 'local' (recommended) or 'global' (for literature comparison). The global gap is computed from counts of each distinct distance, which is far faster than the local gap on inputs of several hundred sequences and gives the same result as before.
 - `alpha` (default: 0.0): Parsimony parameter for local gap method. Controls cluster count preference (0.0=maximize total gap, 1.0=mean gap per cluster).
 - `target_percentile` (default: 95): Which percentile to use for gap optimization. In target mode (`--target`) it is the percentile for linkage and gap; in full clustering it is only used with the global gap method.
+- `hp_normalize_min_length` (default: 6): Shortest homopolymer run whose length differences are ignored. See [Homopolymer Run Length](#homopolymer-run-length).
+- `tie_break_epsilon` (default: "auto"): Candidate merges whose gap scores fall in the same bucket of this width are ranked by merge distance, the closer pair first. "auto" is half of one mismatch at the median length, 1/(2 × median length). 0 turns it off, as before 0.8.0.
 
 ### Refinement Parameters (gaphack-refine)
 
-- `close_threshold` (required): Distance threshold for finding nearby clusters during refinement
-- `max_iterations` (CLI default: 100, library default: 10): Maximum refinement iterations before stopping. A run stopped by the limit has not settled: on a 8,808-sequence test set the result at iteration 20 differed visibly from the settled one at iteration 26
+- `close_threshold` (default: `max_lump`): Distance within which clusters are found as neighbors. On the command line it is `--close-mismatches`; `--close-threshold` is deprecated
+- `max_iterations` (CLI default: 100; library default: 10, or 100 when an acceptance rule is set): Maximum refinement iterations before stopping. A run stopped by the limit has not settled: on a 8,808-sequence test set the result at iteration 20 differed visibly from the settled one at iteration 26
 - `max_scope_size` (CLI default: 1000, library default: 300): Maximum sequences for full gapHACk refinement within a single scope
 - `split_max_size` (CLI default: 300, library default: `max_scope_size`): Largest cluster the split pass examines
 - `checkpoint_frequency` (CLI default: 1, library default: 0): Checkpoint every N iterations (0=disabled). Each checkpoint is a full copy of the clusters
@@ -731,12 +775,11 @@ gapHACk begins by calculating a pairwise distance matrix from input sequences. T
 
 1. **Multiple Sequence Alignment**: SPOA creates a shared alignment space for all sequences
 2. **Distance Scoring**: Pairwise distances calculated from the MSA using adjusted identity
-3. **Fallback**: If MSA fails, falls back to independent pairwise alignments
 
-This MSA-based approach provides more consistent and biologically relevant distances than independent pairwise alignments.
+A distance is the number of adjusted mismatches between two sequences divided by the median sequence length. If SPOA is missing or fails, the run stops with an error.
 
 **Distance calculation:**
-gapHACk uses MSA-based distance calculation with MycoBLAST-style adjusted identity parameters. This applies corrections for sequencing artifacts (homopolymer runs), ambiguous bases (IUPAC codes), and indel events to produce cleaner distance estimates that better reflect biological relationships.
+gapHACk uses MSA-based distance calculation with MycoBLAST-style adjusted identity parameters. This applies corrections for sequencing artifacts (long homopolymer runs), ambiguous bases (IUPAC codes), and indel events to produce cleaner distance estimates that better reflect biological relationships.
 
 The distance matrix forms the foundation for all subsequent clustering decisions.
 
@@ -758,17 +801,17 @@ The `target_percentile` parameter (default: 95) determines which percentile gap 
 
 **Phase 1: Fast Greedy Merging**
 1. Start with each sequence as its own cluster
-2. Merge all clusters with distances below `min_threshold` (default: 0.01 or 1%)
+2. Merge all clusters with distances below `min_split` (default: 0.01 or 1%)
 3. No gap calculation needed - assumes these are all intraspecific variation
 4. Provides rapid initial clustering of clearly related sequences
 
 **Phase 2: Gap-Optimized Merging**
-Between `min_threshold` and `max_threshold` (default: 0.02 or 2%):
+Between `min_split` and `max_lump` (default: 0.02 or 2%):
 1. **Merge evaluation**: For each potential cluster merge, calculate the resulting gap metrics
-2. **Percentile linkage**: Use the `merge_percentile` (default: 95th percentile) of pairwise distances between clusters for merge decisions - more conservative than average linkage
+2. **Percentile linkage**: Use a high percentile (the 95th by default) of the pairwise distances between clusters for merge decisions - more conservative than average linkage
 3. **Gap tracking**: Monitor the `target_percentile` gap size and record the configuration with the best gap
 4. **Gap-based heuristic**: At each step, choose the merge that maximizes the barcode gap
-5. **Termination condition**: Stop when all remaining merges exceed `max_threshold`
+5. **Termination condition**: Stop when all remaining merges exceed `max_lump`
 6. **Best tracking**: Track and return the clustering configuration that achieved the best gap
 
 #### Parameter Roles
@@ -813,38 +856,39 @@ The gaphack-refine tool optimizes cluster boundaries through iterative neighborh
 
 #### Refinement Process
 
-1. **Build Proximity Graph**: Create K-NN graph of cluster medoids using BLAST or vsearch
-2. **Select Seed Clusters**: Process each cluster as a seed (deterministic priority order based on per-sequence reclustering counts)
-3. **Build Refinement Scope**: For each seed:
-   - Find neighbor clusters within `close_threshold`
-   - Add context clusters beyond `close_threshold` (up to `max_scope_size` total sequences)
+1. **Build Proximity Graph**: Create K-NN graph of cluster medoids using vsearch or BLAST
+2. **Select Seed Clusters**: Process each cluster as a seed, in a fixed order (see below)
+3. **Build Refinement Scope**: For each seed, up to `max_scope_size` sequences in all:
+   - The seed and the clusters within `max_lump` of it: these may be merged or split
+   - Context clusters from there out to `close_threshold`: these take part in the gap calculation and are never changed. At the defaults `close_threshold` equals `max_lump`, so there are none
 4. **Apply Full gapHACk**: Run complete gap-optimized clustering on the scope
-5. **Update Clusters**: Replace input clusters with refined result if changed
+5. **Update Clusters**: Replace the scope's clusters with the result if it differs, and if the acceptance rule keeps it
 6. **Check Convergence**: Repeat iterations until one changes nothing (AMI = 1.0) and every
    cluster's own neighborhood has been examined on the final clusters, or the maximum number of
    iterations is reached
 
-#### MSA-based Distance Calculation
+#### Distances in Refinement
 
-Each refinement scope uses SPOA to create a multiple sequence alignment for all sequences in the scope (seed + neighbors + context). This provides:
-- Consistent distances within the refinement scope
-- Biologically meaningful gap calculations
-- Efficient computation (one MSA per scope, not per sequence pair)
+By default every pair is aligned on its own (an affine-gap pairwise alignment with free end gaps), so its distance is the same in every scope it appears in, and in every run. Only the pairs that refinement needs are aligned, and `--distance-cache DIR` keeps them for later runs. See [Context-free Distances](#context-free-distances).
+
+With `--distance spoa`, each scope gets one SPOA multiple sequence alignment of its sequences instead, as in releases before 0.8.0. A pair's distance then depends on which other sequences share its scope, and on their order.
 
 #### Convergence Criteria
 
 - **AMI = 1.0**: Perfect agreement between input and output (no changes), confirmed by an
   iteration that examines every neighborhood the unchanged iteration skipped
-- **Global Gap Metrics**: Track barcode gap quality across all clusters using K-NN (K=3) approach
-- **Per-scope Convergence**: Individual neighborhoods marked as converged when unchanged
-- **Iteration Limit**: Maximum of 100 iterations by default (library default: 10)
+- **Iteration Limit**: Maximum of 100 iterations by default (library default: 10, or 100 when an acceptance rule is set). A run stopped by the limit has not converged, and says so
+
+Two more things are tracked along the way, and neither decides convergence:
+- **Per-scope Results**: A neighborhood whose result was unchanged is not clustered again until its sequences or clusters change
+- **Global Gap Metrics**: Barcode gap quality across all clusters (each against its 3 nearest), reported per iteration to follow progress
 
 #### Deterministic Seed Prioritization
 
-Seeds are processed in priority order based on minimum per-sequence reclustering count:
-- Clusters with sequences that have been reclustered fewer times are processed first
-- Ensures fair coverage and prevents bias toward frequently-processed clusters
-- Provides deterministic, reproducible refinement when no random seed is specified
+Seeds are processed in a fixed order:
+- Clusters whose sequences have been reclustered fewer times come first, which gives every neighborhood its turn
+- Among those, larger clusters come first, and remaining ties are decided by the sequences themselves, not by names or input order
+- Nothing is random, so the same input always gives the same result. `--random-seed` is deprecated and has no effect
 
 ## Related Work
 
@@ -860,19 +904,21 @@ Key differences in gapHACk's approach:
 - **Gap-based optimization**: gapHACk uses a gap-based heuristic that directly optimizes for the barcode gap at each merge, rather than recursive application of fixed thresholds
 - **Distance calculation**: gapHACk implements the adjusted identity algorithm (Russell, 2025), which systematically corrects for sequencing artifacts and biological complexity that can obscure true genetic distances
 - **Percentile-based robustness**: gapHACk uses percentile gaps (e.g., P95) to handle outliers, rather than absolute min/max values
-- **MSA-based distances**: For refinement operations, gapHACk uses multiple sequence alignment to ensure consistent distance calculations
+- **Refinement at scale**: gaphack-refine re-clusters overlapping neighborhoods of an existing clustering, so the gap optimization reaches datasets far too large to cluster in one piece
 
 ### Empirical Support for Dynamic Thresholds
 
-Wilson et al. (2023) demonstrated substantial variation in barcode gaps across 11 macrofungal genera, with the middle of barcode gaps ranging from <2% to nearly 6%. Their findings validate gapHACk's approach of dynamically optimizing thresholds within user-specified ranges (default: 0.5-2% distance) rather than relying on fixed universal cutoffs. The configurable min_threshold and max_threshold parameters allow users to adjust these ranges based on their knowledge of the taxonomic group being studied.
+Wilson et al. (2023) demonstrated substantial variation in barcode gaps across 11 macrofungal genera, with the middle of barcode gaps ranging from <2% to nearly 6%. Their findings validate gapHACk's approach of dynamically optimizing thresholds within user-specified ranges (default: 1-2% distance) rather than relying on fixed universal cutoffs. The `--min-split` and `--max-lump` parameters allow users to adjust these ranges based on their knowledge of the taxonomic group being studied.
 
 ### Adjusted Identity Algorithm
 
-The adjusted identity algorithm (Russell, 2025) that gapHACk implements addresses critical issues with raw NCBI BLAST identity scores. The algorithm makes several key corrections:
+The adjusted identity algorithm (Russell, 2025) addresses critical issues with raw NCBI BLAST identity scores. As published, it makes several key corrections:
 - **Homopolymer normalization**: Differences in homopolymer run lengths (e.g., AAA vs AAAA) are not counted as mismatches, addressing common sequencing artifacts
 - **Ambiguity code handling**: IUPAC codes are treated as matches when they overlap (e.g., R matches A or G)
 - **End trimming**: Mismatches within the first and last 20 bases are excluded, as these regions often contain editing artifacts
 - **Gap event counting**: Indels are counted as single evolutionary events rather than per-base penalties
+
+gapHACk applies two of these differently: it ignores homopolymer length differences only in runs of 6 bases or more, and it trims no bases at the ends. [Distance Calculation](#distance-calculation) lists the settings it uses.
 
 These adjustments can substantially improve identity scores, resulting in clearer barcode gaps and more reliable species delimitation. This is particularly important for fungal ITS sequences where sequencing artifacts are common.
 
@@ -889,8 +935,15 @@ gaphack/
 ├── gaphack/                     # Main package code
 │   ├── __init__.py
 │   ├── core.py                 # Core clustering algorithm
+│   ├── gap_histogram.py        # Global gap from counts of each distinct distance
 │   ├── target_clustering.py    # Target mode clustering
 │   ├── cluster_refinement.py   # Iterative refinement
+│   ├── refine_distances.py     # Context-free pairwise distances and their cache
+│   ├── refine_thresholds.py    # Refinement thresholds in whole mismatches
+│   ├── refine_acceptance.py    # Which scope results refinement keeps
+│   ├── refine_nogap.py         # Neighborhoods without a barcode gap: merge and pieces
+│   ├── refine_final.py         # Split pass and singleton placement
+│   ├── refine_partials.py      # Setting aside and placing partial sequences
 │   ├── refinement_types.py     # Refinement tracking types
 │   ├── cluster_graph.py        # Cluster proximity graph
 │   ├── blast_neighborhood.py   # BLAST neighborhood finder
@@ -898,6 +951,7 @@ gaphack/
 │   ├── neighborhood_finder.py  # Neighborhood finding utilities
 │   ├── distance_providers.py   # Distance calculation providers
 │   ├── utils.py                # Utility functions and alignment
+│   ├── version.py              # Package version
 │   ├── cli.py                  # Main gaphack CLI
 │   ├── refine_cli.py           # Refinement CLI
 │   ├── analyze.py              # Analysis functions
@@ -906,7 +960,7 @@ gaphack/
 │   └── blast_cli.py            # BLAST analysis CLI
 ├── docs/                        # Documentation
 │   └── blast_analysis_integration.md  # BLAST integration guide
-├── tests/                       # Unit tests
+├── tests/                       # Unit and integration tests
 ├── examples/                    # Example datasets and documentation
 │   ├── data/                   # Sample FASTA files
 │   └── README.md               # Examples documentation
