@@ -4,6 +4,7 @@ import pytest
 import tempfile
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from Bio import SeqIO
 
@@ -47,10 +48,11 @@ class TestRefineWithVsearch:
             with open(cluster_file, 'w') as f:
                 SeqIO.write(records, f, "fasta")
 
-        # Run refine on vsearch output
+        # Run refine on vsearch output. Through this interpreter, not the gaphack-refine on
+        # the PATH, which may be another installation or absent
         refine_output = temp_work_dir / "refined"
         result = subprocess.run([
-            "gaphack-refine",
+            sys.executable, "-m", "gaphack.refine_cli",
             "--input-dir", str(vsearch_dir),
             "--output-dir", str(refine_output),
             "--close-threshold", "0.02",

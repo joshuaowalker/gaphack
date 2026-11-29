@@ -634,7 +634,7 @@ class RefinementConfig:
     def __init__(self,
                  max_full_gaphack_size: int = 300,
                  close_threshold: Optional[float] = None,
-                 max_iterations: int = 10,
+                 max_iterations: Optional[int] = None,
                  k_neighbors: int = 20,
                  search_method: str = "blast",
                  random_seed: Optional[int] = None,
@@ -652,7 +652,10 @@ class RefinementConfig:
         Args:
             max_full_gaphack_size: Hard limit for gapHACk input size (default: 300)
             close_threshold: Distance threshold for finding nearby clusters (default: max_lump)
-            max_iterations: Maximum refinement iterations (default: 10)
+            max_iterations: Maximum refinement iterations. Default: 10 with accept="all", as
+                before, and 100 with an acceptance rule. A run with a rule settles, but needs
+                more iterations to do it (5 to 45 on the ITS test sets), and a run stopped by
+                the limit is not near its settled result.
             k_neighbors: K-NN graph parameter (default: 20)
             search_method: "blast" or "vsearch" for proximity graph
             random_seed: Ignored. Seeds are taken in a fixed order (fewest reclusterings first,
@@ -693,6 +696,8 @@ class RefinementConfig:
         self.fallback_cut = fallback_cut
         self.max_full_gaphack_size = max_full_gaphack_size
         self.close_threshold = close_threshold
+        if max_iterations is None:
+            max_iterations = 10 if accept == "all" else 100
         self.max_iterations = max_iterations
         self.k_neighbors = k_neighbors
         self.search_method = search_method
@@ -1184,7 +1189,7 @@ def iterative_refinement(
         max_lump: Maximum distance to lump clusters
         target_percentile: Percentile for gap optimization
         close_threshold: Distance threshold for "close" clusters (typically max_lump)
-        max_iterations: Maximum refinement iterations (default: 10)
+        max_iterations: Maximum refinement iterations
         config: Configuration for refinement parameters
         cluster_id_generator: Optional cluster ID generator
         show_progress: Show progress bar for each iteration

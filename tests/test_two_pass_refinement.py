@@ -465,3 +465,20 @@ class TestConfirmingIteration:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+class TestIterationLimitDefault:
+    """The library's limit follows the acceptance rule unless the caller sets one."""
+
+    def test_without_an_acceptance_rule_it_stays_ten(self):
+        assert RefinementConfig().max_iterations == 10
+        assert RefinementConfig(accept="all").max_iterations == 10
+
+    @pytest.mark.parametrize("rule", ["hybrid:3", "improve"])
+    def test_with_an_acceptance_rule_it_is_the_commands_hundred(self, rule):
+        """A run with a rule settles in 5 to 45 iterations on the ITS test sets: ten stops it early."""
+        assert RefinementConfig(accept=rule).max_iterations == 100
+
+    @pytest.mark.parametrize("rule", ["all", "hybrid:3"])
+    def test_a_limit_the_caller_gives_is_kept(self, rule):
+        assert RefinementConfig(accept=rule, max_iterations=7).max_iterations == 7

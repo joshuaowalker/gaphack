@@ -16,6 +16,7 @@ Uses a process pool: call it from a script with a ``__main__`` guard (macOS spaw
 import hashlib
 import logging
 import os
+import re
 import subprocess
 import tempfile
 from concurrent.futures import ProcessPoolExecutor
@@ -75,6 +76,32 @@ def scorer_versions() -> str:
         except metadata.PackageNotFoundError:
             found.append(f"{package} unknown")
     return ", ".join(found)
+
+
+def _vsearch_version() -> str:
+    """The version number vsearch reports, or "unknown" when it cannot be run."""
+    try:
+        result = subprocess.run(["vsearch", "--version"], capture_output=True, text=True)
+    except OSError:
+        return "unknown"
+    found = re.search(r"vsearch v(\d+(?:\.\d+)+)", result.stdout + result.stderr)
+    return found.group(1) if found else "unknown"
+
+
+def near_search_versions() -> str:
+    """The installed versions of the programs that choose which pairs enter the near lists.
+
+    vsearch proposes the candidate pairs and edlib (the aligner behind adjusted-identity's
+    quick distance) drops those clearly too far, so another version of either may leave a pair
+    out or let one in. The distances themselves depend on neither. A saved cache records this
+    string, and under a different one its near lists are built again from its distances.
+    """
+    from importlib import metadata
+    try:
+        edlib = metadata.version("edlib")
+    except metadata.PackageNotFoundError:
+        edlib = "unknown"
+    return f"vsearch {_vsearch_version()}, edlib {edlib}"
 
 
 def mismatch_threshold(mismatches: int, length: int) -> float:
@@ -457,15 +484,16 @@ class PairwiseDistanceStore:
         np.savez(temporary, fingerprint=self.fingerprint(), keys=keys, values=values,
                  near_flat=flat, near_lengths=lengths, has_near=self.near is not None,
                  near_radius=self.near_radius if self.near_radius is not None else -1.0,
-                 near_version=NEAR_VERSION, scorer=scorer_versions())
+                 near_version=NEAR_VERSION, scorer=scorer_versions(),
+                 near_tools=near_search_versions() if self.near is not None else "")
         temporary.replace(path)
         return path
 
     def load(self, directory: Union[str, Path], radius: Optional[float] = None) -> bool:
         """Load a saved cache if it was made for exactly these sequences and settings, by the
         installed versions of the scoring libraries. Its near lists are used if they cover
-        ``radius`` (trimmed to it) and come from the current near search; otherwise only the
-        distances."""
+        ``radius`` (trimmed to it) and come from the current near search, made with the
+        installed versions of vsearch and edlib; otherwise only the distances."""
         path = self.cache_path(directory)
         if not path.exists():
             return False
@@ -483,9 +511,15 @@ class PairwiseDistanceStore:
             saved_radius = float(saved["near_radius"])
             current = "near_version" in saved.files and int(saved["near_version"]) == NEAR_VERSION
             if bool(saved["has_near"]) and current and (radius is None or saved_radius >= radius - 1e-12):
-                self.near = _NearLists(self, np.split(saved["near_flat"],
-                                                      np.cumsum(saved["near_lengths"])[:-1]))
-                self.near_radius = saved_radius
+                tools = str(saved["near_tools"]) if "near_tools" in saved.files else "unrecorded versions"
+                if tools == near_search_versions():
+                    self.near = _NearLists(self, np.split(saved["near_flat"],
+                                                          np.cumsum(saved["near_lengths"])[:-1]))
+                    self.near_radius = saved_radius
+                else:
+                    logger.info(f"Building the near lists again: those saved in {path} were made "
+                                f"with {tools}, and this is {near_search_versions()}. The saved "
+                                f"distances are used.")
         if self.near is not None and radius is not None and radius < self.near_radius - 1e-12:
             self._trim_near(radius)
         return True
