@@ -1,17 +1,19 @@
-"""Context-free pairwise distances for gaphack-refine.
+"""Context-free pairwise distances, the default of every gapHACk tool.
 
-Refinement re-clusters many small overlapping scopes. With a per-scope SPOA alignment, the
-distance between two sequences depends on which other sequences share the scope and on their
-order. Here a pair's distance depends only on the two sequences: an affine-gap pairwise
-alignment with free end gaps, scored by gaphack's usual MSA path (adjusted-identity metrics,
-adjusted mismatches / whole-set median length).
+With one SPOA alignment of a set of sequences, the distance between two of them depends on
+which other sequences are in the set and on their order. Here a pair's distance depends only
+on the two sequences: an affine-gap pairwise alignment with free end gaps, scored by gaphack's
+usual MSA path (adjusted-identity metrics, adjusted mismatches / whole-set median length).
+``score_pair`` is that one definition. ``PairwiseDistanceStore`` (this module) and
+``PairwiseDistanceProvider`` (distance_providers) both go through it.
 
-Pairs are computed on demand and kept in a sparse table, since refinement touches only about
-2% of all pairs. Identical sequences share one row. Rows are in sorted sequence order, so a
-pair is always aligned in the same orientation and a saved cache is independent of input
-order and of headers.
+In the store, pairs are computed on demand and kept in a sparse table, since refinement
+touches only about 2% of all pairs. Identical sequences share one row. Rows are in sorted
+sequence order, so a pair is always aligned in the same orientation and a saved cache is
+independent of input order and of headers.
 
-Uses a process pool: call it from a script with a ``__main__`` guard (macOS spawn).
+The store uses a process pool unless it is made with ``in_process=True``: call it from a
+script with a ``__main__`` guard (macOS spawn).
 """
 import hashlib
 import logging
@@ -134,9 +136,19 @@ _worker_aligner = None
 _worker_edlib_params = None
 
 
+def make_aligner():
+    """The aligner behind every context-free distance: global, affine gaps, free end gaps."""
+    from Bio import Align
+    aligner = Align.PairwiseAligner()
+    aligner.mode = "global"
+    aligner.match_score, aligner.mismatch_score = AFFINE_SCORES[0], AFFINE_SCORES[1]
+    aligner.open_gap_score, aligner.extend_gap_score = AFFINE_SCORES[2], AFFINE_SCORES[3]
+    aligner.end_gap_score = 0
+    return aligner
+
+
 def _init_worker(sequences: List[str], length: int, hp_normalize_min_length: int) -> None:
     global _worker_sequences, _worker_length, _worker_hp, _worker_aligner, _worker_edlib_params
-    from Bio import Align
     import adjusted_identity as ai
     from .utils import pair_score_cache
 
@@ -146,12 +158,7 @@ def _init_worker(sequences: List[str], length: int, hp_normalize_min_length: int
     pair_score_cache.clear()
 
     _worker_sequences, _worker_length, _worker_hp = sequences, length, hp_normalize_min_length
-    aligner = Align.PairwiseAligner()
-    aligner.mode = "global"
-    aligner.match_score, aligner.mismatch_score = AFFINE_SCORES[0], AFFINE_SCORES[1]
-    aligner.open_gap_score, aligner.extend_gap_score = AFFINE_SCORES[2], AFFINE_SCORES[3]
-    aligner.end_gap_score = 0
-    _worker_aligner = aligner
+    _worker_aligner = make_aligner()
     _worker_edlib_params = ai.AdjustmentParams(
         end_skip_distance=0, normalize_homopolymers=True, handle_iupac_overlap=True,
         normalize_indels=True, max_repeat_motif_length=1,
@@ -159,8 +166,13 @@ def _init_worker(sequences: List[str], length: int, hp_normalize_min_length: int
 
 
 def _aligned_rows(a: str, b: str) -> Tuple[str, str]:
+    """Best affine alignment of a and b as two gapped strings (in a worker process)."""
+    return align_pair(_worker_aligner, a, b)
+
+
+def align_pair(aligner, a: str, b: str) -> Tuple[str, str]:
     """Best affine alignment of a and b as two gapped strings."""
-    alignment = _worker_aligner.align(a, b)[0]
+    alignment = aligner.align(a, b)[0]
     row_a, row_b = [], []
     pos_a, pos_b = 0, 0
     for end_a, end_b in zip(alignment.coordinates[0][1:], alignment.coordinates[1][1:]):
@@ -178,18 +190,33 @@ def _aligned_rows(a: str, b: str) -> Tuple[str, str]:
     return "".join(row_a), "".join(row_b)
 
 
-def _affine_chunk(chunk: List[Tuple[int, int]]) -> List[float]:
-    """Normalized distances for (row, row) pairs; NaN when a pair cannot be scored."""
+def score_pair(aligner, a: str, b: str, length: int, hp_normalize_min_length: int):
+    """The context-free distance of one pair, as an MSADistanceResult.
+
+    ``a`` and ``b`` are upper-case, and ``a`` is the one that sorts first: the best alignment
+    is not always unique, so a pair is always aligned in the same orientation. ``length``
+    normalizes the distance (the median length of the set the pair belongs to).
+    """
     from .utils import compute_msa_distance_detailed, replace_terminal_gaps
 
+    row_a, row_b = replace_terminal_gaps(list(align_pair(aligner, a, b)))
+    return compute_msa_distance_detailed(row_a, row_b, len(a), len(b), length,
+                                         hp_normalize_min_length=hp_normalize_min_length)
+
+
+def _affine_distances(chunk: List[Tuple[int, int]], sequences: List[str], length: int,
+                      hp_normalize_min_length: int, aligner) -> List[float]:
+    """Normalized distances for (row, row) pairs; NaN when a pair cannot be scored."""
     out = []
     for i, j in chunk:
-        a, b = _worker_sequences[i], _worker_sequences[j]
-        row_a, row_b = replace_terminal_gaps(list(_aligned_rows(a, b)))
-        result = compute_msa_distance_detailed(row_a, row_b, len(a), len(b), _worker_length,
-                                               hp_normalize_min_length=_worker_hp)
+        result = score_pair(aligner, sequences[i], sequences[j], length, hp_normalize_min_length)
         out.append(result.distance_normalized if result.is_valid else float("nan"))
     return out
+
+
+def _affine_chunk(chunk: List[Tuple[int, int]]) -> List[float]:
+    """_affine_distances in a worker process."""
+    return _affine_distances(chunk, _worker_sequences, _worker_length, _worker_hp, _worker_aligner)
 
 
 def _edlib_chunk(chunk: List[Tuple[int, int]]) -> List[float]:
@@ -300,7 +327,10 @@ class PairwiseDistanceStore:
     """
 
     def __init__(self, headers: Sequence[str], sequences: Sequence[str],
-                 hp_normalize_min_length: int = 6, workers: Optional[int] = None):
+                 hp_normalize_min_length: int = 6, workers: Optional[int] = None,
+                 in_process: bool = False):
+        """``in_process``: align in this process, without a worker pool. For callers that must
+        not start processes (a library call, a web request); slower by the number of cores."""
         self.headers = list(headers)
         self.index: Dict[str, int] = {h: i for i, h in enumerate(self.headers)}
         if len(self.index) != len(self.headers):
@@ -318,6 +348,8 @@ class PairwiseDistanceStore:
         self.positions_of: List[np.ndarray] = np.split(order, boundaries) if self.n else []
         self.positions_of_single = order
         self.workers = workers or os.cpu_count() or 4
+        self.in_process = in_process
+        self._aligner = None
         self._table = _PairTable()
         self._pool: Optional[ProcessPoolExecutor] = None
         self.near: Optional[_NearLists] = None
@@ -377,7 +409,16 @@ class PairwiseDistanceStore:
             return
         low = (keys >> np.uint64(32)).astype(np.int64)
         high = (keys & np.uint64(0xFFFFFFFF)).astype(np.int64)
-        self._table.put(keys, self._map(_affine_chunk, list(zip(low.tolist(), high.tolist()))))
+        pairs = list(zip(low.tolist(), high.tolist()))
+        if self.in_process:
+            if self._aligner is None:
+                self._aligner = make_aligner()
+            distances = np.array(_affine_distances(pairs, self.rows, self.length,
+                                                   self.hp_normalize_min_length, self._aligner),
+                                 dtype=np.float64)
+        else:
+            distances = self._map(_affine_chunk, pairs)
+        self._table.put(keys, distances)
         self.computed += len(keys)
 
     def _row_distances(self, a: np.ndarray, b: np.ndarray) -> np.ndarray:

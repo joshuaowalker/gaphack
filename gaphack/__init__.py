@@ -13,6 +13,7 @@ from .target_clustering import TargetModeClustering
 from .distance_providers import (
     DistanceProvider,
     MSACachedDistanceProvider,
+    PairwiseDistanceProvider,
     PrecomputedDistanceProvider,
     MSAAlignmentError
 )
@@ -40,6 +41,7 @@ __all__ = [
     "TargetModeClustering",
     "DistanceProvider",
     "MSACachedDistanceProvider",
+    "PairwiseDistanceProvider",
     "PrecomputedDistanceProvider",
     "MSAAlignmentError",
     "calculate_distance_matrix",

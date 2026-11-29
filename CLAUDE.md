@@ -5,7 +5,7 @@ This file contains development notes and future considerations for the gapHACk p
 ## Quick Reference
 
 ### Architecture Overview
-- **Distance Provider Architecture**: Two-tier system (MSA-cached, precomputed) - see [Performance Considerations](#performance-considerations)
+- **Distance Provider Architecture**: context-free pairwise distances by default in every tool, SPOA and precomputed matrices as alternatives - see [Performance Considerations](#performance-considerations)
 - **Cluster Graph**: BLAST K-NN graph for O(K) proximity queries - see [Cluster Graph Infrastructure](#cluster-graph-infrastructure)
 - **Iterative Refinement**: Neighborhood-based refinement with convergence tracking - see [Refinement Implementation](#refinement-implementation)
 - **Result Tracking**: Comprehensive refinement tracking via ProcessingStageInfo - see [Result Tracking and Reproducibility](#result-tracking-and-reproducibility)
@@ -23,7 +23,7 @@ This file contains development notes and future considerations for the gapHACk p
 - **Refinement types**: `refinement_types.py` (ClusterIDGenerator, ProcessingStageInfo, cluster ID utilities)
 - **BLAST result analysis**: `blast_analysis.py` (`BlastAnalyzer`), `blast_cli.py` (gaphack-blast)
 - **CLI entry points**: `cli.py` (main gaphack), `refine_cli.py` (gaphack-refine), `analyze_cli.py` (gaphack-analyze)
-- **Distance computation**: `distance_providers.py` (MSACachedDistanceProvider, PrecomputedDistanceProvider)
+- **Distance computation**: `refine_distances.py` (`score_pair`: the one definition of a pair's distance; `PairwiseDistanceStore`), `distance_providers.py` (PairwiseDistanceProvider, MSACachedDistanceProvider, PrecomputedDistanceProvider), `utils.calculate_distance_matrix`
 - **Cluster proximity**: `cluster_graph.py` (ClusterGraph with BLAST K-NN)
 - **BLAST integration**: `blast_neighborhood.py`
 - **Neighborhood finding**: `neighborhood_finder.py`, `vsearch_neighborhood.py`
@@ -130,7 +130,7 @@ re-validate against mixed-span clusters.
 ### Knife-Edge Merge Ties (kat/oly probe)
 On the Russula katarinae/olympiana fixture
 (`tests/test_data/russula_kat_oly_191.fasta`) at hp=6 with SPOA-default gaps —
-the shipped defaults — the gap-greedy merge path lumps 5 clearly-katarinae
+the defaults at the time, now `--distance spoa` — the gap-greedy merge path lumps 5 clearly-katarinae
 records into olympiana via a knife-edge record (MushroomObserver_111441).
 Diagnosis (2026-08-21): the impure vs pure assignment is a 0.0002 tie in the
 local-gap objective (1.1215 vs 1.1213) — below metric noise, so gap-model/hp
@@ -159,8 +159,8 @@ has the evidence. For development:
   change to alignment or scoring that moves distances needs the thresholds measured again.
 - **The working range is 5 to 8 mismatches of min_split**, with max_lump from 12 mismatches up
   making little difference. 0.01 is 5 to 7 mismatches at median lengths of 500 to 800 bp. The
-  ceiling is real: on the kat/oly fixture the two species merge at min_split 10 mismatches with
-  SPOA distances (9 with pairwise ones). Agreement with names (ARI) on large test groups keeps
+  ceiling is real: on the kat/oly fixture the two species merge at min_split 9 mismatches with
+  the default pairwise distances (10 with SPOA ones). Agreement with names (ARI) on large test groups keeps
   rising up to 10, so do not tune on ARI alone.
 - **Comparison differs by mode**: full mode fast-merges strictly below `min_split`, target
   mode at or below it. A fraction therefore lands on different counts at nearby lengths, which
@@ -168,18 +168,46 @@ has the evidence. For development:
   count of 6 gave the same results on the test data (differences inside their intervals).
 - **gaphack-refine's min-split stays 4 mismatches**: it was tuned with its fallback cut at 8
   and the merge of gapless clusters, which the core tools do not have.
-- **Measured, not adopted**: context-free pairwise distances (as in gaphack-refine) in full
-  mode. At the same thresholds they split fewer clades than SPOA in any of three input orders
-  (44 against 64 to 78 at 6 / 12 mismatches) and remove the dependence on input order, at
-  about 2.3 ms per pair per core (500 sequences: 287 core-seconds against 9 s for SPOA). In
-  target mode they made no difference (F1 within 0.004).
+- **Pairwise distances are the default of every tool since 2026-11-29** (`--distance affine`;
+  `--distance spoa` for the earlier way). The thresholds above were chosen with SPOA distances
+  and kept: with the real command at 0.01 / 0.02, the 17 groups split 42 clades with pairwise
+  distances against 75 with SPOA (per-name F1 0.928 against 0.905); target mode on 480 pages
+  is level at percentile 95 (F1 0.903 both) and slightly ahead at 100 (0.912 against 0.900).
+  The cost is about 2.3 ms per pair per core: a 100-hit page in `BlastAnalyzer` takes 3.5 s at
+  the median and up to 14 s in one process, against 0.3 s with SPOA.
+- **Input order still matters a little in `gaphack`.** The distances are independent of it,
+  but `core.py` breaks ties between equally good merges by position, and lattice distances tie
+  often: three input orders gave 42, 45 and 42 clades split, with 6 or 7 of 20 inputs ending
+  in a different partition (SPOA: 75, 78, 84). gaphack-refine avoids this by ordering every
+  choice by sequence content (`content_ranks`); `gaphack` does not yet. Clustering the input
+  in content order would remove it.
 - The kat/oly numbers in the previous section were measured at `min_split` 0.005. At 0.01 the
   shipped defaults score 0.896 against the header names on that fixture.
 
 ### Performance Considerations
 
 #### Distance Provider Architecture
-The codebase implements a two-tier distance computation system (`distance_providers.py`):
+One definition of a pair's distance, `refine_distances.score_pair` (affine-gap pairwise
+alignment with free end gaps, adjusted mismatches / the median length of the run), is the
+default of all four commands. Three things go through it and must stay bit-identical
+(`tests/test_pairwise_default.py`):
+
+- `PairwiseDistanceStore` (`refine_distances.py`): gaphack-refine's sparse store, and the
+  engine of `calculate_distance_matrix` (full-mode `gaphack`, gaphack-analyze). A process pool,
+  or `in_process=True`
+- `PairwiseDistanceProvider` (`distance_providers.py`): on demand, for target mode and
+  `BlastAnalyzer`. In the calling process by default, keeping detailed results
+  (`MSADistanceResult`); with `num_threads` it fetches whole rows from a store on worker
+  processes (`gaphack --target`)
+- Rows are the distinct upper-case sequences in sorted order, and a pair is aligned low row
+  first: the best alignment is not always unique, so the orientation must not depend on input
+
+Library calls default to no worker processes (`num_threads=0`): a pool needs a `__main__`
+guard in the caller's script. The commands pass `--threads`. `BlastAnalyzer` never starts
+processes.
+
+`--distance spoa` selects the earlier providers (`distance_providers.py`), which
+`RefinementConfig` still defaults to:
 
 **1. MSA-Cached Distance Provider** (`MSACachedDistanceProvider`)
 - Creates SPOA multiple sequence alignment once for all sequences in scope

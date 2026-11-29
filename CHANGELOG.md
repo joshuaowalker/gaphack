@@ -9,14 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 **Results change in every tool.** What to know before upgrading:
 
+- **Every tool aligns each pair of sequences on its own.** `gaphack`, `gaphack-blast` and
+  `gaphack-analyze` used to read their distances from one SPOA alignment of the input. They
+  now measure a pair as `gaphack-refine` does, so a pair has the same mismatches in every
+  tool, whatever else is in the input and in whatever order. SPOA is no longer needed. It
+  costs time: a page of 50 hits in `gaphack-blast` takes about 1.5 s where it took 0.1 s.
+  `--distance spoa` gives the earlier distances.
 - **Distances are larger in every tool.** A difference in the length of a homopolymer run
   shorter than 6 bases now counts as a mismatch, so close ITS sequences come out about 2
   mismatches farther apart. `--hp-normalize-min-length 1` gives the earlier measure.
 - **`gaphack` and `gaphack-blast` default to `--min-split 0.01`** (was 0.005), to suit the new
-  distances. With `--hp-normalize-min-length 1 --min-split 0.005`, `gaphack --target` and
-  `gaphack-blast` give their 0.7.2 output (identical on 22 test runs). Full-mode `gaphack`
-  does not, because the fixes to its merge selection and the new tie-breaking also apply
-  (6 of 9 test runs differ).
+  distances. With `--distance spoa --hp-normalize-min-length 1 --min-split 0.005`,
+  `gaphack --target` and `gaphack-blast` give their 0.7.2 results (identical on 22 test runs,
+  but for one new field in `gaphack-blast`'s JSON). Full-mode
+  `gaphack` does not, because the fixes to its merge selection and the new tie-breaking also
+  apply (6 of 9 test runs differ).
 - **`gaphack-refine` has a new default algorithm, and it needs vsearch.** Its thresholds are
   whole numbers of mismatches: `--min-split` and `--max-lump` now stop with an error,
   `--close-threshold` is optional and deprecated, and `--renumber` is gone. It writes two new
@@ -25,10 +32,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Library callers.** `GapOptimizedClustering`, `TargetModeClustering` and `BlastAnalyzer`
   default to `min_split=0.01`. Everything that computes distances (`calculate_distance_matrix`,
   `MSACachedDistanceProvider`, `BlastAnalyzer`, `refine_clusters`) defaults to
-  `hp_normalize_min_length=6`. `refine_clusters` otherwise keeps the 0.7.x algorithm unless
+  `hp_normalize_min_length=6`. `calculate_distance_matrix` and `BlastAnalyzer` align each pair
+  on its own (`distance_method="affine"`; `"spoa"` for the earlier way), in the calling
+  process: `calculate_distance_matrix` takes `num_threads` for worker processes, which large
+  inputs need. `refine_clusters` keeps the 0.7.x algorithm, SPOA distances included, unless
   asked for the new one.
 - **Requirements.** adjusted-identity 0.2.11 or later, Biopython 1.80 or later, and vsearch
-  for `gaphack-refine`'s defaults.
+  for `gaphack-refine`'s defaults. SPOA only for `--distance spoa`.
 
 ### Added
 - **`--organism CODE`** on all four commands: orients the
@@ -67,6 +77,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 #### All tools
+- **Every tool takes its distances from pairs aligned on their own** (`--distance affine`, the
+  default on all four commands; `--distance spoa` for one SPOA alignment of the input, as
+  before). `gaphack-refine` already did in this release. `gaphack`, `gaphack-blast` and
+  `gaphack-analyze` now do too, through the same code, so a pair has the same mismatches in
+  every tool. Measured with the commands at their default thresholds:
+  - Full-mode `gaphack`, 17 groups of 161 to 438 ITS sequences: 42 well-supported supertree
+    clades split, against 75 with SPOA distances and 127 for 0.7.2. Mean per-name F1 against
+    curated names 0.928, 0.905 and 0.894.
+  - Target mode, 480 simulated BLAST pages: F1 0.903 with either distance at
+    `--target-percentile 95`, and 0.912 against 0.900 at 100.
+  - Input order: the distances do not depend on it. The clusters still can, where two merges
+    are equally good and the first in the input wins. In three input orders the 17 groups
+    split 42, 45 and 42 clades, against 75, 78 and 84 with SPOA.
+  - Time: about 2.3 ms per pair of ITS sequences per core. `gaphack` and `gaphack-analyze`
+    align every pair, on all cores (`-t`, new on `gaphack-analyze`): a 500-sequence file took
+    50 s on 18 cores, against 32 s with SPOA (26 s against 9 s with `--gap-method global`).
+    `gaphack --target` aligns only the pairs the growing cluster needs, on the workers too.
+    `gaphack-blast` does the same in one process: a page of 50 hits took 1.5 s (0.1 s with
+    SPOA), and a page of 100 took 3.5 s at the median and up to 14 s (0.3 s).
+
+  No command needs SPOA any more unless `--distance spoa` is given. In the library,
+  `calculate_distance_matrix` and `BlastAnalyzer` take `distance_method`,
+  `PairwiseDistanceProvider` is the provider behind target mode, and `gaphack-blast`'s JSON
+  reports `diagnostics.distance_method`.
 - **A length difference in a homopolymer run shorter than 6 bases now counts as a mismatch.**
   Releases up to 0.7.2 ignored every difference in homopolymer length. Per-position error in
   homopolymers stays at the level of other positions through a run length of 5, so a
@@ -103,7 +137,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0.875 and 0.900 with 100. Not every input gains over 0.7.2: on a
   500-sequence Russula test file, agreement with the names in the headers was
   0.919, 0.810 and 0.899 in the file's own order and 0.943, 0.875 and 0.953 in
-  another. Results were steady for a min-split of 5 to 8 mismatches, and 0.01
+  another. All of these were measured with SPOA distances, the only ones `gaphack` had when
+  the default was chosen; the entry on pairwise distances above has the figures for the
+  default as it ships. Results were steady for a min-split of 5 to 8 mismatches, and 0.01
   is 5 to 7 at median lengths of 500 to 800 bp; for much longer sequences set
   `--min-split` to about 6 divided by the median length. A command that sets
   only `--max-lump`, at 0.01 or less, now stops with an error, because the
@@ -270,10 +306,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   matrix that is not square or has another number of rows than the input has sequences is
   refused. On a test file, clusters from a matrix equal those of a run that computes the same
   distances itself, in both modes.
-- **`gaphack-blast` stops with an error when SPOA is not installed.** It used to exit 0 and
-  write a result with the query alone in its cluster, the reason only among its warnings.
-  It now exits 1 and writes nothing. `BlastAnalyzer` called from Python is unchanged: an
-  alignment that cannot be made still gives a result whose warnings say so.
+- **`gaphack-blast --distance spoa` stops with an error when SPOA is not installed.** In 0.7.x,
+  where SPOA was the only way, the command exited 0 and wrote a result with the query alone
+  in its cluster, the reason only among its warnings. It now exits 1 and writes nothing. The
+  default distances need no SPOA. `BlastAnalyzer(distance_method="spoa")` called from Python
+  is as before: an alignment that cannot be made gives a result whose warnings say so.
 - **`gaphack -o folder/name` no longer fails when the folder does not exist.** The run used to
   stop only after clustering had finished. The folder is now created at the start. A path ending
   in `/` is a folder, and the files in it are named after the input.
@@ -347,9 +384,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Clearer messages when something is missing.** gaphack-refine without vsearch printed a
   traceback, and the options it suggested needed vsearch too; it now says what to install, and
   that `--search-method blast --distance spoa --accept all --no-split-pass --no-placement` runs
-  on BLAST+ and SPOA alone. `gaphack` and `gaphack-blast` without SPOA now say that SPOA was not
-  found, instead of blaming divergent sequences. A missing or empty input folder, and thresholds
-  that contradict each other, are reported in one line without a traceback.
+  on BLAST+ and SPOA alone. With `--distance spoa` and no SPOA installed, `gaphack` and
+  `gaphack-blast` now say that SPOA was not found, instead of blaming divergent sequences. A
+  missing or empty input folder, and thresholds that contradict each other, are reported in
+  one line without a traceback.
 
 ### Documentation
 - Documented low-coverage "bridge" sequences (e.g. conserved-region-only partials)

@@ -55,30 +55,34 @@ TTTTAAAA
 class TestDistanceCalculations:
     """Test distance calculation functions."""
     
-    def test_calculate_distance_matrix(self):
-        """Test distance matrix calculation."""
+    @pytest.mark.parametrize("method", [None, "affine", "spoa"])
+    def test_calculate_distance_matrix(self, method):
+        """Test distance matrix calculation, with each way of aligning."""
         sequences = ["ATCG", "ATCC", "TACG", "CGTA"]
         # We can't test exact values without mocking adjusted-identity
         # So just test matrix properties
-        distance_matrix = calculate_distance_matrix(sequences)
-        
+        options = {} if method is None else {"distance_method": method}
+        distance_matrix = calculate_distance_matrix(sequences, **options)
+
         # Check shape
         assert distance_matrix.shape == (4, 4)
-        
+
         # Check diagonal is zero
         for i in range(4):
             assert distance_matrix[i, i] == 0.0
-        
-        # Check symmetry
-        for i in range(4):
-            for j in range(4):
-                assert distance_matrix[i, j] == distance_matrix[j, i]
-        
+
+        # Check symmetry. A pair that cannot be scored is NaN: pairs aligned on their own
+        # can be left without enough overlap, as two of these four-base sequences are
+        assert np.array_equal(distance_matrix, distance_matrix.T, equal_nan=True)
+
         # Check values are in valid range
-        for i in range(4):
-            for j in range(4):
-                assert 0.0 <= distance_matrix[i, j] <= 1.0
-    
+        scored = distance_matrix[~np.isnan(distance_matrix)]
+        assert ((scored >= 0.0) & (scored <= 1.0)).all()
+
+    def test_calculate_distance_matrix_unknown_method(self):
+        with pytest.raises(ValueError, match="affine.*spoa"):
+            calculate_distance_matrix(["ATCG", "ATCC"], distance_method="muscle")
+
 
     def test_calculate_distance_matrix_spoa_failure(self):
         """Test that RuntimeError is raised when SPOA fails."""
@@ -89,7 +93,7 @@ class TestDistanceCalculations:
         # Mock run_spoa_msa to return None (failure)
         with patch('gaphack.utils.run_spoa_msa', return_value=None):
             with pytest.raises(RuntimeError) as exc_info:
-                calculate_distance_matrix(sequences)
+                calculate_distance_matrix(sequences, distance_method="spoa")
 
             # Verify error message mentions SPOA failure
             assert "Failed to create multiple sequence alignment" in str(exc_info.value)
@@ -407,7 +411,28 @@ class TestMixedSpanDistances:
             pytest.skip("Balsamia mixed-span fixture not available")
         sequences, headers, _ = load_sequences_from_fasta(str(fixture))
         assert [len(s) for s in sequences] == [268, 1047, 901]
+        return calculate_distance_matrix(sequences, show_progress=False, distance_method="spoa")
+
+    @pytest.fixture
+    def balsamia_pairwise_matrix(self):
+        fixture = Path("tests/test_data/balsamia_ca01_v0617.fasta")
+        if not fixture.exists():
+            pytest.skip("Balsamia mixed-span fixture not available")
+        sequences, headers, _ = load_sequences_from_fasta(str(fixture))
         return calculate_distance_matrix(sequences, show_progress=False)
+
+    def test_pairwise_distances_of_the_trio(self, balsamia_pairwise_matrix):
+        """The default, every pair aligned on its own, on the same three sequences.
+
+        A third sequence cannot pull a pair's alignment here, so the pair of the two long
+        sequences is where SPOA puts it (0.284), and the exact-span pair is still zero. The
+        short read against the divergent 901bp member is twice as far as in the SPOA
+        alignment (0.091 against 0.044): the pair is about 25% apart over its overlap either
+        way, far beyond any threshold, and no alignment of it is reliable.
+        """
+        assert balsamia_pairwise_matrix[0, 1] == pytest.approx(0.0, abs=1e-6)
+        assert balsamia_pairwise_matrix[0, 2] == pytest.approx(0.0910, abs=0.02)
+        assert balsamia_pairwise_matrix[1, 2] == pytest.approx(0.2863, abs=0.04)
 
     def test_exact_subsequence_pair_scores_zero(self, balsamia_matrix):
         """The 268bp ITS2-only read is an exact-span match of the 1047bp full-ITS.

@@ -64,11 +64,11 @@ This workflow is useful for taxonomic investigations, quality control, or detail
 ### Core Clustering (`gaphack`)
 - **Local Gap Optimization**: Evaluates each cluster relative to its nearest neighbor using multi-percentile calculation [90, 95, 100] for robust species delimitation
 - **Global Gap Support**: Optional global gap method for comparison to literature (e.g., Wilson et al. 2023)
-- **MSA-based Distances**: One SPOA multiple sequence alignment of the input gives every pairwise distance
+- **Context-free Distances**: Every pair of sequences is aligned on its own, so a distance does not depend on the other sequences or on input order (`--distance spoa` for one SPOA alignment of the input, as before 0.8.0)
 - **Target Mode**: Single-cluster focused clustering from seed sequences with `--target` parameter
 - **Percentile-based Linkage**: Uses percentile-based complete linkage (default 95th percentile) for robust merge decisions
 - **Two-phase Algorithm**: Fast initial clustering followed by gap-aware optimization to completion
-- **Multiprocessing**: The local gap search uses all available CPU cores (configurable with `-t`)
+- **Multiprocessing**: The pairwise alignments and the local gap search use all available CPU cores (configurable with `-t`)
 - **Progress Tracking**: Real-time progress bar with gap and cluster information
 - **Size-ordered Output**: Clusters numbered by size (largest first) for consistent results
 
@@ -95,21 +95,22 @@ This workflow is useful for taxonomic investigations, quality control, or detail
 - **Conspecific Classification**: Identify which BLAST hits are same-species as your query
 - **Barcode Gap Detection**: Find natural boundaries between species in search results
 - **Structured Output**: JSON, TSV, or text formats for easy integration
-- **Web-Service Ready**: Single-threaded design suitable for concurrent web requests
+- **Web-Service Ready**: Single-threaded design suitable for concurrent web requests, and no external program needed
 - **Stdin/Stdout Support**: Pipe-friendly for workflow integration
 
 ## Performance
 
 ### Multiprocessing Capabilities
 
-`gaphack` includes multiprocessing support for the gap-aware clustering phase with the local gap (the default):
+`gaphack` uses worker processes for the two expensive steps: aligning every pair of sequences, and the gap-aware clustering phase with the local gap (the default):
 
 - **Automatic Parallelization**: Uses all available CPU cores by default (releases before 0.8.0 used at most 4)
 - **Single-process Mode**: Use `-t 0` for single-threaded operation (ideal for library usage)
 - **Custom Thread Count**: Use `-t N` to specify number of worker processes
 - **Scalable Performance**: Achieves ~4x speedup with 8 cores (200→800 steps/second)
 - **Memory Efficient**: Persistent worker caches reduce initialization overhead
-- **Global gap**: `--gap-method global` runs in one process whatever `-t` says; it is fast without workers
+- **Global gap**: `--gap-method global` clusters in one process whatever `-t` says; it is fast without workers. The alignments still use them
+- **Target mode**: aligns only the pairs the growing cluster needs, also on the worker processes
 
 ```bash
 # Use all available cores (default)
@@ -128,7 +129,9 @@ gaphack input.fasta -t 0
 - **Medium datasets** (100-1000 sequences): Multiprocessing provides significant speedup
 - **Large datasets** (> 1000 sequences): Use vsearch + gaphack-refine workflow for best performance
 
-The gap-aware clustering phase scales with O(n³) complexity, making the two-stage workflow (fast clustering + refinement) essential for large datasets.
+Aligning a pair of full ITS sequences takes about 2.3 ms on one core, and `gaphack` aligns every pair: 124,750 pairs for 500 sequences, half a million for 1,000. On an 18-core machine the 500-sequence test file took 50 seconds in all, 26 of them aligning (32 seconds with `--distance spoa`); with 4 worker processes it took 103. `gaphack-refine` aligns only the pairs it needs (about 2% of them on a 21,839-sequence set), which is what makes the two-stage workflow practical for large datasets. The gap-aware clustering phase scales with O(n³) complexity.
+
+`--distance spoa` replaces the pairwise alignments by one SPOA alignment of the input. It is many times faster, and gives up what the pairwise alignments are for: see [How Pairs Are Aligned](#how-pairs-are-aligned).
 
 ## Installation
 
@@ -140,11 +143,11 @@ pip install gaphack
 
 ### External Tools
 
-gapHACk runs these programs, which pip does not install; they must be on your `PATH`:
+`gaphack`, `gaphack-blast` and `gaphack-analyze` need nothing beyond the Python package at their defaults. `gaphack-refine` needs vsearch. Some options run other programs, which pip does not install; they must be on your `PATH`:
 
 | Program | Needed for |
 |---------|------------|
-| [SPOA](https://github.com/rvaser/spoa) | Distance calculations (multiple sequence alignment), except in `gaphack-refine` with its default `--distance affine` |
+| [SPOA](https://github.com/rvaser/spoa) | Only `--distance spoa`, in any of the commands. The default distances need no external program |
 | [BLAST+](https://blast.ncbi.nlm.nih.gov/doc/blast-help/downloadblastdata.html) (`makeblastdb`, `blastn`) | `gaphack-refine --search-method blast` |
 | [vsearch](https://github.com/torognes/vsearch) | `gaphack-refine` with its defaults: the pairwise distances (`--distance affine`), the acceptance rule, the split pass and placement, the proximity graph (`--search-method vsearch`), and `--set-aside-partials`. Without vsearch, `--search-method blast --distance spoa --accept all --no-split-pass --no-placement` runs on BLAST+ and SPOA |
 
@@ -167,7 +170,7 @@ pip install -e .
 Try gapHACk with example data:
 
 ```bash
-# Install the package (and SPOA, see External Tools above)
+# Install the package
 pip install gaphack
 
 # Download example data
@@ -447,10 +450,10 @@ gaphack-analyze *.fasta -o analysis_results --format json
 gaphack-analyze clusters/*.fasta --no-plots --format tsv -o tables/
 
 # Orient the sequences first, and measure distances as releases before 0.8.0 did
-gaphack-analyze clusters/*.fasta --organism F --hp-normalize-min-length 1
+gaphack-analyze clusters/*.fasta --organism F --hp-normalize-min-length 1 --distance spoa
 ```
 
-`--organism` and `--hp-normalize-min-length` work as in the other commands (see [Strand Orientation](#strand-orientation) and [Homopolymer Run Length](#homopolymer-run-length)). Analyze clusters with the settings they were made with. The JSON report records both settings, and how many sequences of each cluster orientation left out.
+`--organism`, `--hp-normalize-min-length` and `--distance` work as in the other commands (see [Strand Orientation](#strand-orientation), [Homopolymer Run Length](#homopolymer-run-length) and [How Pairs Are Aligned](#how-pairs-are-aligned)). Analyze clusters with the settings they were made with. Every pair of sequences is aligned, within clusters and between them, on all cores unless `-t` says otherwise: allow for about 2.3 ms per pair per core. The JSON report records both settings, and how many sequences of each cluster orientation left out.
 
 **Analysis Output:**
 - **Individual cluster histograms**: Distance distributions within each cluster
@@ -478,6 +481,9 @@ gaphack-blast sequences.fasta --format tsv
 
 # Also find the cluster nearest to the query's and compare the two
 gaphack-blast sequences.fasta --nearest-cluster
+
+# One SPOA alignment of the page instead of aligning each pair: about ten times faster
+gaphack-blast sequences.fasta --distance spoa
 ```
 
 **Key output fields:**
@@ -501,8 +507,10 @@ from gaphack import load_sequences_from_fasta, calculate_distance_matrix
 # Load sequences
 sequences, headers, _ = load_sequences_from_fasta("input.fasta")
 
-# Calculate distance matrix using MSA-based approach
-# Uses SPOA for multiple sequence alignment with MycoBLAST-style adjustments
+# Calculate the distance matrix: every pair aligned on its own, with MycoBLAST-style adjustments.
+# This aligns in the current process. For more than a few hundred sequences pass num_threads
+# (None for every core) and run the script under `if __name__ == "__main__":`, which worker
+# processes need on macOS and Windows. distance_method="spoa" gives the faster SPOA distances.
 distance_matrix = calculate_distance_matrix(sequences)
 
 # Initialize clustering with custom parameters
@@ -597,16 +605,31 @@ Sequencing errors in homopolymers grow with the length of the run, so a length d
 
 Releases before 0.8.0 ignored every homopolymer length difference, which is `--hp-normalize-min-length 1`. Distances are larger under the new setting, about 2 mismatches for close pairs of ITS sequences, so thresholds chosen for 0.7.x do not carry over (see [Default thresholds](#default-thresholds)).
 
-### MSA-based Distance Calculation
+### How Pairs Are Aligned
 
-`gaphack`, `gaphack-analyze` and `gaphack-blast` align all their sequences once with SPOA and read every pairwise distance from that alignment:
+Every command aligns each pair of sequences on its own by default (`--distance affine`): an affine-gap pairwise alignment with free end gaps, scored as above. A distance is the number of adjusted mismatches divided by the median length of the sequences in the run.
 
-- **Consistency**: All sequence pairs share the same gap placement
-- **Performance**: One alignment is far cheaper than aligning every pair. For 500 ITS sequences, SPOA took about 9 seconds, and aligning all 124,750 pairs about 290 core-seconds
-- **Depends on input order**: SPOA adds sequences one at a time, so the same sequences in another order give slightly different distances, and sometimes different clusters (see [Default thresholds](#default-thresholds))
-- **No fallback**: If SPOA is missing or fails, the run stops with an error
+- **A pair's mismatches depend only on the two sequences.** They are the same in `gaphack`, `gaphack-blast`, `gaphack-analyze` and `gaphack-refine`, whatever else is in the input and in whatever order
+- **Distances do not depend on input order.** The clusters still can, a little: where two merges are equally good, `gaphack` takes the one it meets first in the input. The 17 test groups described under [Default thresholds](#default-thresholds) split 42, 45 and 42 well-supported clades in three input orders
+- **No external program is needed**
+- **It costs time.** A pair of full ITS sequences takes about 2.3 ms on one core. `gaphack` and `gaphack-analyze` align every pair, on all cores (`-t`). `gaphack --target` and `gaphack-blast` align only the pairs the growing cluster needs, about half the pairs of a page of BLAST hits; `gaphack-blast` does it in one process
 
-`gaphack-refine` does not use this by default. It aligns each pair on its own, so a pair's distance depends on nothing else (see [Context-free Distances](#context-free-distances)); `--distance spoa` gives it one SPOA alignment per scope.
+`--distance spoa`, on any of the commands, reads all distances from one SPOA multiple sequence alignment of the input instead, as every release before 0.8.0 did (`gaphack-refine` makes one alignment per scope):
+
+- **Much faster**: for 500 ITS sequences SPOA took about 9 seconds, against about 290 core-seconds for all the pairs
+- **A pair's distance depends on the other sequences and on input order**: SPOA adds sequences one at a time. The same 17 test groups split 75, 78 and 84 well-supported clades in three input orders
+- **SPOA must be installed**, and if it fails the run stops with an error
+
+What this means for each command:
+
+| Command | Clusters, pairwise against SPOA | Time, pairwise against SPOA |
+|---|---|---|
+| `gaphack` | Fewer well-supported clades split (42 against 75), better agreement with curated names (per-name F1 0.928 against 0.905) | 500 sequences on 18 cores: 50 s against 32 s (26 s against 9 s with `--gap-method global`) |
+| `gaphack --target`, `gaphack-blast` | Equal at `--target-percentile 95` (F1 0.903 both); slightly better at 100 (0.912 against 0.900) | A page of 50 hits: 1.5 s against 0.1 s. 100 hits: 3.5 s, up to 14 s, against 0.3 s |
+| `gaphack-analyze` | The distances of the clusters it reports on, if they were made with the defaults | The same 500 sequences in 37 clusters: 32 s against 10 s |
+| `gaphack-refine` | See [Context-free Distances](#context-free-distances) | Only the pairs it needs are aligned, and `--distance-cache` keeps them |
+
+For `gaphack --target` and `gaphack-blast` the gain is consistency with the other commands, not better clusters, and the page takes about ten times as long. Where that time matters more, as in a web service, `--distance spoa` (`BlastAnalyzer(distance_method="spoa")`) gives the earlier behavior.
 
 ### For Library Users
 
@@ -779,15 +802,15 @@ gaphack sequences.fasta --gap-method global --target-percentile 95
 
 #### Distance Matrix Calculation
 
-gapHACk begins by calculating a pairwise distance matrix from input sequences. The default approach uses SPOA multiple sequence alignment followed by pairwise distance scoring:
+gapHACk begins by calculating a pairwise distance matrix from input sequences:
 
-1. **Multiple Sequence Alignment**: SPOA creates a shared alignment space for all sequences
-2. **Distance Scoring**: Pairwise distances calculated from the MSA using adjusted identity
+1. **Alignment**: Each pair of sequences is aligned on its own (affine gaps, free end gaps). With `--distance spoa`, one SPOA alignment of all sequences is made instead
+2. **Distance Scoring**: The aligned pair is scored using adjusted identity
 
-A distance is the number of adjusted mismatches between two sequences divided by the median sequence length. If SPOA is missing or fails, the run stops with an error.
+A distance is the number of adjusted mismatches between two sequences divided by the median sequence length. See [How Pairs Are Aligned](#how-pairs-are-aligned).
 
 **Distance calculation:**
-gapHACk uses MSA-based distance calculation with MycoBLAST-style adjusted identity parameters. This applies corrections for sequencing artifacts (long homopolymer runs), ambiguous bases (IUPAC codes), and indel events to produce cleaner distance estimates that better reflect biological relationships.
+gapHACk scores alignments with MycoBLAST-style adjusted identity parameters. This applies corrections for sequencing artifacts (long homopolymer runs), ambiguous bases (IUPAC codes), and indel events to produce cleaner distance estimates that better reflect biological relationships.
 
 The distance matrix forms the foundation for all subsequent clustering decisions.
 
@@ -836,23 +859,24 @@ Between `min_split` and `max_lump` (default: 0.02 or 2%):
 
 Before 0.8.0 the default `--min-split` was 0.005. That value suited the earlier distance measure, which ignored every difference in homopolymer length. Since 0.8.0 a length difference in a homopolymer run shorter than 6 counts as a mismatch (`--hp-normalize-min-length`, default 6), so the same two sequences are now farther apart. Among close pairs in our ITS test data the difference is about 2 mismatches: pairs that were 3 mismatches apart now average 4.3, and pairs that were 12 apart average 16. With `--min-split` left at 0.005, the fast merge stopped too early and species were split.
 
-The new default comes from a sweep of both thresholds at the new homopolymer setting, compared with release 0.7.2:
+The new default comes from a sweep of both thresholds at the new homopolymer setting, compared with release 0.7.2. The last two columns are 0.8.0 at its default thresholds, with the two ways of aligning (see [How Pairs Are Aligned](#how-pairs-are-aligned)):
 
-| | 0.7.2 | 0.8.0 with `--min-split 0.005` | 0.8.0 with `--min-split 0.01` |
+| | 0.7.2 | 0.8.0 with `--distance spoa` | 0.8.0 (default) |
 |---|---|---|---|
-| Full mode: well-supported supertree clades split | 127 | 224 | 75 |
-| Full mode: agreement with curated names (mean per-name F1) | 0.894 | 0.872 | 0.905 |
-| Target mode, `--target-percentile 95`: F1 against the query's curated name | 0.882 | 0.883 | 0.903 |
-| Target mode, `--target-percentile 100`: F1 against the query's curated name | 0.880 | 0.875 | 0.900 |
+| Full mode: well-supported supertree clades split | 127 | 75 | 42 |
+| Full mode: agreement with curated names (mean per-name F1) | 0.894 | 0.905 | 0.928 |
+| Target mode, `--target-percentile 95`: F1 against the query's curated name | 0.882 | 0.903 | 0.903 |
+| Target mode, `--target-percentile 100`: F1 against the query's curated name | 0.880 | 0.900 | 0.912 |
 
-- **Full mode** (local gap) was run on 17 groups of 161 to 438 ITS sequences, 4,795 in all, from Russulaceae, Polyporales, Mycenaceae and Cortinariaceae. Each group is a whole clade of a supertree of the same sequences, so every finer clade lies inside one group; fewer clades split is better. With 0.005 the clustering step also took 4.5 times as long as it did under the old homopolymer setting, and with 0.01 a fifth as long.
+- **Full mode** (local gap) was run on 17 groups of 161 to 438 ITS sequences, 4,795 in all, from Russulaceae, Polyporales, Mycenaceae and Cortinariaceae. Each group is a whole clade of a supertree of the same sequences, so every finer clade lies inside one group; fewer clades split is better. With `--min-split` left at 0.005, the same groups split 224 clades with SPOA distances and 136 with pairwise ones.
 - **Target mode** was run on 480 simulated BLAST result pages: 240 query sequences from the same four families, each with its 50 or 100 nearest sequences. With 0.005 the F1 was unchanged but the clusters were tighter (recall fell by 0.04).
-- **The range that works is wide.** Results were steady for a min-split of 5 to 8 mismatches and a max-lump of 12 or more, and 0.01 comes to 5 to 7 mismatches at median lengths of 500 to 800 bp. Higher values start to merge distinct species: the two close *Russula* species in `tests/test_data/russula_kat_oly_191.fasta` merge at 10 mismatches.
-- **Not every input gains over 0.7.2.** The alignment depends on input order, and so do these results: in two other orders the 17 groups split 78 and 84 clades. On `tests/test_data/russula_diverse_500.fasta`, agreement with the names in the headers (adjusted Rand index) for the three columns is 0.919, 0.810 and 0.899 in the file's own order, and 0.943, 0.875 and 0.953 with the records sorted by identifier.
+- **The range that works is wide.** Results were steady for a min-split of 5 to 8 mismatches and a max-lump of 12 or more, and 0.01 comes to 5 to 7 mismatches at median lengths of 500 to 800 bp. Higher values start to merge distinct species: the two close *Russula* species in `tests/test_data/russula_kat_oly_191.fasta` merge at 9 mismatches (at 10 with SPOA distances).
+- **Input order.** With SPOA distances the alignment depends on input order, and so do the results: in two other orders the 17 groups split 78 and 84 clades. With the default they split 45 and 42. On `tests/test_data/russula_diverse_500.fasta`, agreement with the names in the headers (adjusted Rand index) for the three columns is 0.919, 0.899 and 0.972 in the file's own order, and 0.943, 0.953 and 0.972 with the records sorted by identifier.
+- **The thresholds were chosen on these same groups and pages.** None of this is a held-out check.
 
 `--min-split` must stay below `--max-lump`. A command that lowers only `--max-lump` to 0.01 or less now stops with an error, because the default `--min-split` is no longer below it: give a smaller `--min-split` as well. The library classes do not stop; they log a warning when `min_split` is above `max_lump`.
 
-The thresholds are fractions of the median sequence length. For sequences much longer than ITS, for example with SSU or LSU flanks left on, 0.01 allows more mismatches than were tested: set `--min-split` to about 6 divided by the median length. `--hp-normalize-min-length 1 --min-split 0.005` gives the distance measure and thresholds of 0.7.x.
+The thresholds are fractions of the median sequence length. For sequences much longer than ITS, for example with SSU or LSU flanks left on, 0.01 allows more mismatches than were tested: set `--min-split` to about 6 divided by the median length. `--distance spoa --hp-normalize-min-length 1 --min-split 0.005` gives the alignment, distance measure and thresholds of 0.7.x.
 
 #### Known Limitation: Low-Coverage "Bridge" Sequences
 
@@ -1027,4 +1051,4 @@ BSD 2-Clause License - see LICENSE file for details.
 
 ## Acknowledgments
 
-This tool was developed to provide practical, empirically validated approaches for DNA barcode clustering. The combination of gap-based optimization, MSA-based distances, and iterative refinement has proven effective for fungal ITS sequence datasets in our use cases. Example dataset includes *Collybia nuda* ITS sequences from public iNaturalist observations, used for testing and demonstration purposes.
+This tool was developed to provide practical, empirically validated approaches for DNA barcode clustering. The combination of gap-based optimization, context-free pairwise distances, and iterative refinement has proven effective for fungal ITS sequence datasets in our use cases. Example dataset includes *Collybia nuda* ITS sequences from public iNaturalist observations, used for testing and demonstration purposes.

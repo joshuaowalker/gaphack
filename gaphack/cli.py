@@ -153,6 +153,16 @@ Examples:
              'Use 1 to normalize all HP length differences.'
     )
     parser.add_argument(
+        '--distance',
+        choices=['affine', 'spoa'],
+        default='affine',
+        help='How pairs of sequences are aligned (default: affine). affine aligns every pair on its '
+             'own (affine gaps, free end gaps): a distance does not depend on the other sequences '
+             'or on input order, and no external program is needed. spoa reads all distances from '
+             'one SPOA alignment of the input, as releases before 0.8.0 did: much faster, but '
+             'dependent on input order, and SPOA must be installed.'
+    )
+    parser.add_argument(
         '--tie-break-epsilon',
         type=_tie_break_epsilon_type,
         default='auto',
@@ -179,7 +189,8 @@ Examples:
     parser.add_argument(
         '-t', '--threads',
         type=int,
-        help='Number of threads to use for parallel processing (default: auto-detect, 0: single-process, ignored in target mode)'
+        help='Number of worker processes, for the pairwise alignments and for the local gap search '
+             '(default: auto-detect, 0: single-process)'
     )
     parser.add_argument(
         '-v', '--verbose',
@@ -324,9 +335,11 @@ Examples:
 
             # Conditional distance calculation - only full matrix for non-target mode
             if not args.target:
-                logging.info("Calculating pairwise distances using MSA-based method...")
+                logging.info(f"Calculating pairwise distances (--distance {args.distance})...")
 
-                distance_matrix = calculate_distance_matrix(sequences, hp_normalize_min_length=args.hp_normalize_min_length)
+                distance_matrix = calculate_distance_matrix(
+                    sequences, hp_normalize_min_length=args.hp_normalize_min_length,
+                    distance_method=args.distance, num_threads=args.threads)
                 logging.info("Distance calculation complete")
         
         # If target mode, find matching target sequences using sequence-based matching
@@ -375,8 +388,17 @@ Examples:
             if args.distance_matrix:
                 from .distance_providers import PrecomputedDistanceProvider
                 distance_provider = PrecomputedDistanceProvider(distance_matrix)
+            elif args.distance == 'affine':
+                # Every pair aligned on its own, when the growing cluster first needs it
+                from .distance_providers import PairwiseDistanceProvider
+                distance_provider = PairwiseDistanceProvider(
+                    sequences,
+                    headers,
+                    hp_normalize_min_length=args.hp_normalize_min_length,
+                    num_threads=args.threads
+                )
             else:
-                # Create MSA-based distance provider for consistent alignment
+                # One SPOA alignment of the input, and distances read from it
                 from .distance_providers import MSACachedDistanceProvider
                 logging.info(f"Creating MSA for {len(sequences)} sequences...")
                 distance_provider = MSACachedDistanceProvider(
@@ -385,7 +407,11 @@ Examples:
                     hp_normalize_min_length=args.hp_normalize_min_length
                 )
 
-            target_cluster, remaining_sequences, metrics = clustering.cluster(distance_provider, target_indices, sequences)
+            try:
+                target_cluster, remaining_sequences, metrics = clustering.cluster(distance_provider, target_indices, sequences)
+            finally:
+                if hasattr(distance_provider, 'close'):
+                    distance_provider.close()
             
             # Log optimization statistics
             if hasattr(distance_provider, 'get_cache_stats'):

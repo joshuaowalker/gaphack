@@ -153,6 +153,16 @@ Output fields:
         help='Minimum homopolymer run length for normalization (default: 6 = preserve short-run HP signal; 1 = normalize all)'
     )
     parser.add_argument(
+        '--distance',
+        choices=['affine', 'spoa'],
+        default='affine',
+        help='How pairs of sequences are aligned (default: affine). affine aligns every pair on its '
+             'own, in this process, when the analysis needs it: a distance does not depend on the '
+             'other sequences or on input order, and no external program is needed. spoa reads all '
+             'distances from one SPOA alignment of the input, as releases before 0.8.0 did: several '
+             'times faster on a page of hits, but dependent on input order, and SPOA must be installed.'
+    )
+    parser.add_argument(
         '--organism',
         type=str,
         default=None,
@@ -183,12 +193,13 @@ Output fields:
     # Setup logging
     setup_logging(args.verbose, args.quiet)
 
-    # Nothing can be aligned without SPOA. The analysis would still hand back a result, the
-    # query alone in its cluster with the reason only among its warnings, and the command
+    # --distance spoa aligns nothing without SPOA. The analysis would still hand back a result,
+    # the query alone in its cluster with the reason only among its warnings, and the command
     # would exit 0. A missing program must not look like an answer
-    if shutil.which('spoa') is None:
+    if args.distance == 'spoa' and shutil.which('spoa') is None:
         from .utils import spoa_failure_reasons
-        logging.error(f"Error: gaphack-blast needs SPOA to align the sequences, and {spoa_failure_reasons()}.")
+        logging.error(f"Error: --distance spoa needs SPOA to align the sequences, and {spoa_failure_reasons()}. "
+                      f"The default, --distance affine, needs no external program.")
         sys.exit(1)
 
     try:
@@ -229,7 +240,8 @@ Output fields:
             target_percentile=args.target_percentile,
             show_progress=not args.quiet,
             find_nearest_cluster=args.nearest_cluster,
-            hp_normalize_min_length=args.hp_normalize_min_length
+            hp_normalize_min_length=args.hp_normalize_min_length,
+            distance_method=args.distance
         )
 
         result = analyzer.analyze(sequences, headers)

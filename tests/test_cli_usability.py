@@ -243,19 +243,36 @@ class TestDistanceMatrix:
 
 
 class TestBlastNeedsSpoa:
-    def test_the_command_stops_when_spoa_is_not_installed(self, tmp_path, caplog, capsys, monkeypatch):
+    """Only --distance spoa needs SPOA; the default aligns each pair itself."""
+
+    def test_with_distance_spoa_the_command_stops_when_spoa_is_not_installed(self, tmp_path, caplog, capsys,
+                                                                             monkeypatch):
         """It used to exit 0 with a result: the query alone in its cluster, the reason in a warning."""
         monkeypatch.setattr("gaphack.blast_cli.shutil.which", lambda program: None)
         with caplog.at_level(logging.ERROR):
-            assert _run(blast_main, "gaphack-blast", RUSSULA_50, "-o", tmp_path / "result.json") == 1
+            assert _run(blast_main, "gaphack-blast", RUSSULA_50, "--distance", "spoa",
+                        "-o", tmp_path / "result.json") == 1
         assert "needs SPOA" in caplog.text and "not found on the PATH" in caplog.text
         assert not (tmp_path / "result.json").exists()
         assert capsys.readouterr().out == ""
 
+    def test_the_default_runs_without_spoa(self, tmp_path, monkeypatch):
+        def no_spoa(*args, **kwargs):
+            raise AssertionError("SPOA was run although every pair is aligned on its own by default")
+
+        monkeypatch.setattr("gaphack.blast_cli.shutil.which", lambda program: None)
+        monkeypatch.setattr(utils, "run_spoa_msa", no_spoa)
+        assert _run(blast_main, "gaphack-blast", RUSSULA_50, "-q", "-o", tmp_path / "result.json") == 0
+        result = json.loads((tmp_path / "result.json").read_text())
+        assert result["summary"]["query_cluster_size"] > 1
+        assert result["diagnostics"]["distance_method"] == "affine"
+        assert result["diagnostics"]["warnings"] == []
+
     def test_the_library_still_returns_its_result_with_a_warning(self, monkeypatch):
         """Callers of BlastAnalyzer read the warnings of a result; that contract is unchanged."""
         monkeypatch.setattr(utils, "run_spoa_msa", lambda sequences: None)
-        result = BlastAnalyzer(show_progress=False).analyze(["ACGTACGTACGTACGT", "ACGTACGTACGTACGA"], ["q", "h"])
+        analyzer = BlastAnalyzer(show_progress=False, distance_method="spoa")
+        result = analyzer.analyze(["ACGTACGTACGTACGT", "ACGTACGTACGTACGA"], ["q", "h"])
         assert result.query_cluster_size == 1
         assert "MSA alignment failed" in result.warnings[0]
 
