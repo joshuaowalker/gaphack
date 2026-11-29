@@ -212,8 +212,7 @@ Library calls default to no worker processes (`num_threads=0`): a pool needs a `
 guard in the caller's script. The commands pass `--threads`. `BlastAnalyzer` never starts
 processes.
 
-`--distance spoa` selects the earlier providers (`distance_providers.py`), which
-`RefinementConfig` still defaults to:
+`--distance spoa` selects the earlier providers (`distance_providers.py`):
 
 **1. MSA-Cached Distance Provider** (`MSACachedDistanceProvider`)
 - Creates SPOA multiple sequence alignment once for all sequences in scope
@@ -278,25 +277,31 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
   clusters, so after an unchanged iteration that skipped seeds, one **confirming iteration**
   examines exactly those seeds, holding none back (overlapping results are sorted out when they
   are applied: `execute_refinement_operations(independent=True)`). If it changes something,
-  ordinary iterations resume. Only with an acceptance rule: under `--accept all` (and the
-  library default) the first unchanged iteration ends the run as before, because a change found
+  ordinary iterations resume. Only with an acceptance rule: under `--accept all` (and
+  `RefinementConfig.previous_algorithm()`) the first unchanged iteration ends the run as before, because a change found
   while confirming would restart the cycling (small set: 3 iterations before, the limit of 20
   with confirmation)
-- Maximum iterations reached (CLI default 100; library default 10 with `accept="all"`, 100 with
-  an acceptance rule, since a rule needs the extra iterations to settle): reported as `iteration_limit`,
+- Maximum iterations reached (default 100; 10 in the library with `accept="all"`, where a run
+  may never settle): reported as `iteration_limit`,
   also when only the confirming iteration is missing. The limit is a safety net, not a setting to
   tune: a run stopped by it is not near its settled result (Cortinariaceae at iteration 20 had
   strong ARI 0.880, settled at iteration 26 with 0.832). The fidelity sets need 5 to 45 iterations
 
-**Refinement Configuration** (`cluster_refinement.py::RefinementConfig`):
-- `max_full_gaphack_size` (300): Maximum sequences for full gapHACk refinement
+**Refinement Configuration** (`cluster_refinement.py::RefinementConfig`). Since 2026-11-29 its
+defaults, and those of `refine_clusters`, are the command's (the command still passes every
+field itself, so changing a default here does not change the command: change both, and
+`tests/test_cli_usability.py::TestRefineLibraryFollowsTheCommand` checks they agree).
+`RefinementConfig.previous_algorithm()` is the 0.7.x configuration, the default until then.
+- `max_full_gaphack_size` (1000): Maximum sequences for full gapHACk refinement
 - `close_threshold`: Distance threshold for finding nearby clusters
-- `max_iterations` (10, or 100 when `accept` is not "all"): Maximum refinement iterations
+- `max_iterations` (100, or 10 when `accept` is "all"): Maximum refinement iterations
 - `k_neighbors` (20): K-NN graph parameter
-- `search_method` ("blast"): BLAST or vsearch for proximity graph
+- `search_method` ("vsearch"): vsearch or BLAST for proximity graph
+- `num_threads` (None: every core): workers for the alignments and threads for the searches;
+  passed to the store, the cluster graph and partial placement. Results must not depend on it
 - `random_seed`: ignored; the seed order is fixed (`--random-seed` is deprecated and has no effect)
 
-**CLI defaults since 0.8.0** (the `RefinementConfig` library defaults stay on the old algorithm):
+**Defaults since 0.8.0** (command and library):
 - `refine_distances.py`: context-free affine pairwise distances in a sparse store, with near
   lists from a vsearch self-search (radius = max_lump + placement margin, no per-query hit
   limit: a limit truncates the lists in dense species). Keep this path independent of input
@@ -317,9 +322,9 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
   scope's best global gap is not positive, gapHACk's own choice (the least negative gap) is in
   practice a cut at min_split, which shatters wide species. The scope is clustered again as a
   plain cut at `fallback_cut` mismatches (default 8), by a second clustering with min_split
-  = max_lump = the cut, unless it merged into one cluster. `RefinementConfig.fallback_cut` is off
-  by default and the CLI turns it on (`--no-fallback-cut`). `core.py` and the other tools are
-  not involved
+  = max_lump = the cut, unless it merged into one cluster. On by default
+  (`--no-fallback-cut`, `RefinementConfig(fallback_cut=False)`). `core.py` and the other tools
+  are not involved
 - `refine_nogap.py`: **merge after the cut, and two output levels**. A fixed cut cannot suit
   every lineage (on the fidelity sets Mycenaceae wanted 12 mismatches and Cortinariaceae 8), and
   ITS distances do not tell one wide species from a group of close ones. So after the fallback
@@ -329,8 +334,8 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
   cluster alone at the fallback cut for the second level (`cluster_pieces.tsv`), and
   `describe_clusters` gives width, nearest cluster and gap (`cluster_summary.tsv`). Neither
   level is right for every family: score both (the harness's `score_levels.py`).
-  `RefinementConfig.fallback_merge` is off by default and the CLI turns it on
-  (`--no-fallback-merge`)
+  On by default whenever the cut is (`--no-fallback-merge`,
+  `RefinementConfig(fallback_merge=False)`)
 - `gap_histogram.py::HistogramGapClustering` clusters every scope. It is `GapOptimizedClustering`
   with the global gap read from counts of each distinct distance instead of sorted lists of all
   distances: the same merges and the same result, without the steep cost of a large scope (300
@@ -344,8 +349,8 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
   builds sorted lists
 - `refine_final.py`: gap-checked split pass, then singleton placement
 - `refine_partials.py`: opt-in set-aside and placement of partial sequences
-- `--search-method vsearch` builds the proximity graph (`RefinementConfig` still defaults to BLAST)
-- `--max-scope-size` defaults to 1000 (`RefinementConfig.max_full_gaphack_size` stays 300). At 300
+- `--search-method vsearch` builds the proximity graph
+- `--max-scope-size` defaults to 1000 (`RefinementConfig.max_full_gaphack_size`). At 300
   a species with more sequences could never share one scope, and results depended on the limit;
   from 750 up they did not. `--split-max-size` (300) keeps the split pass, which uses the slow
   local gap, from following it
@@ -354,8 +359,10 @@ The multiprocessing implementation uses a specialized `DistanceCache` class (`co
   length, so a fractional threshold lands on different counts at nearby lengths. On the fidelity
   sets, one mismatch of min-split moves results more than any other setting. Defaults apply at
   median 500-699 bp and scale with length elsewhere; explicit counts never scale. Partial
-  placement stays proportional because its distances are per pair overlap. The `refine_clusters`
-  library call still accepts fractions (`min_split` rounded by `fast_merge_threshold`)
+  placement stays proportional because its distances are per pair overlap. `refine_clusters`
+  takes `thresholds` (default `MismatchThresholds()`); fractions are accepted only without the
+  fallback cut, as in `RefinementConfig.previous_algorithm()` (`min_split` is then rounded by
+  `fast_merge_threshold` when the distances are the pairwise ones)
 
 ### Invariants of the Refinement Loop
 Each of these was broken once without any error, so each now has a check or a test

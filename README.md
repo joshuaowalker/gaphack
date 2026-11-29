@@ -348,6 +348,8 @@ gaphack-refine --input-dir clusters/ --output-dir refined/ \
 
 The first two lines of options turn off what 0.8.0 added to gaphack-refine and restore the earlier scope limit. The last two restore the other 0.7.x defaults: BLAST for the proximity graph, 10 iterations, a `--min-split` of 0.005 (3 mismatches on full ITS), the earlier homopolymer setting, and no tie-breaking. The command needs SPOA and BLAST+, not vsearch.
 
+In the library, `RefinementConfig.previous_algorithm()` is the same configuration (with fractional `min_split` and `max_lump`).
+
 This does not reproduce 0.7.x results. Thresholds are whole numbers of mismatches at each scope's median length, and the fixes of this release to the clustering algorithm and to cluster medoids still apply. On a 334-sequence test set, 0.7.2 gave 32 clusters and this command 36, with an adjusted Rand index of 0.915 between the two results. Without the last five options the index was 0.541.
 
 ##### Partial Sequences
@@ -406,6 +408,9 @@ gaphack-refine --input-dir clusters/ \
 gaphack-refine --input-dir clusters/ \
                --output-dir refined/ \
                --search-method blast
+
+# Short forms, 8 worker processes, no progress bars, debug log
+gaphack-refine -i clusters/ -o refined/ -t 8 --no-progress -v
 ```
 
 #### Output Organization
@@ -679,15 +684,35 @@ This approach is useful for:
 ### Refinement Parameters (gaphack-refine)
 
 - `close_threshold` (default: `max_lump`): Distance within which clusters are found as neighbors. On the command line it is `--close-mismatches`; `--close-threshold` is deprecated
-- `max_iterations` (CLI default: 100; library default: 10, or 100 when an acceptance rule is set): Maximum refinement iterations before stopping. A run stopped by the limit has not settled: on a 8,808-sequence test set the result at iteration 20 differed visibly from the settled one at iteration 26
-- `max_scope_size` (CLI default: 1000, library default: 300): Maximum sequences for full gapHACk refinement within a single scope
-- `split_max_size` (CLI default: 300, library default: `max_scope_size`): Largest cluster the split pass examines
+The `RefinementConfig` and `refine_clusters` defaults of the library are those of the command, except that the library writes no checkpoints unless asked. `RefinementConfig.previous_algorithm()` gives the configuration of releases before 0.8.0.
+
+- `max_iterations` (default: 100; 10 with `accept="all"`): Maximum refinement iterations before stopping. A run stopped by the limit has not settled: on a 8,808-sequence test set the result at iteration 20 differed visibly from the settled one at iteration 26
+- `max_scope_size` (default: 1000; `max_full_gaphack_size` in the library): Maximum sequences for full gapHACk refinement within a single scope
+- `split_max_size` (default: 300): Largest cluster the split pass examines
 - `checkpoint_frequency` (CLI default: 1, library default: 0): Checkpoint every N iterations (0=disabled). Each checkpoint is a full copy of the clusters
 - `knn_neighbors` (default: 20): K for K-NN cluster proximity graph
-- `search_method` (CLI default: "vsearch", library default: "blast"): Search method for proximity graph ("blast" or "vsearch")
+- `search_method` (default: "vsearch"): Search method for proximity graph ("blast" or "vsearch")
+- `threads` (default: every core; `num_threads` in the library): Worker processes for the pairwise alignments and threads for the searches. 0 runs in a single process. Results do not depend on it
 - `random_seed`: ignored. Seeds are taken in a fixed order, so the same input always gives the same result (`--random-seed` is deprecated and has no effect)
-- `fallback_cut` (CLI default: on at 8 mismatches, library default: off): Cut a scope with no barcode gap at a fixed distance
-- `fallback_merge` (CLI default: on, library default: off): After that cut, merge clusters that no barcode gap separates, and report each cluster's pieces
+- `fallback_cut` (default: on, at 8 mismatches): Cut a scope with no barcode gap at a fixed distance
+- `fallback_merge` (default: on whenever the cut is): After that cut, merge clusters that no barcode gap separates, and report each cluster's pieces
+
+### Options the Commands Share
+
+| Option | `gaphack` | `gaphack-blast` | `gaphack-analyze` | `gaphack-refine` |
+|---|---|---|---|---|
+| `--distance` | affine | affine | affine | affine |
+| `--hp-normalize-min-length` | 6 | 6 | 6 | 6 |
+| `--organism` | off | off | off | off |
+| `--min-split-mismatches` | 6 | 6 | | 4 |
+| `--max-lump-mismatches` | 12 | 12 | | 12 |
+| `--target-percentile` | 95 | 95 | | 95 |
+| `--gap-method` | local | | | global |
+| `-t`, `--threads` | every core | one process, by design | every core | every core |
+| `-v`, `--verbose` | yes | yes (and `-q`) | yes | yes (and `--log-level`) |
+| `-o` | base path of the cluster files, or a folder if it ends in `/` | the result file (default: standard output) | the report folder | the output folder (`--output-dir`) |
+
+Two defaults differ on purpose. Min-split is 4 in `gaphack-refine` and 6 elsewhere because refinement has stages after its fast merge that the other commands lack (see [Thresholds in Mismatches](#thresholds-in-mismatches)). The gap method differs for the reason given under [When to Use Which Method](#when-to-use-which-method).
 
 ### Output Formats
 
@@ -803,6 +828,8 @@ gaphack sequences.fasta --gap-method global --target-percentile 95
 | **Clean, simple dataset** | Either | Both should work |
 | **High variance dataset** | Local | Global will likely fail |
 | **Diagnostic/validation** | Run both | Compare results |
+
+`gaphack` defaults to the local gap and `gaphack-refine` to the global gap inside its scopes, and both were measured. On whole inputs of a few hundred sequences the local gap split fewer well-supported clades than the global gap (44 against 67 on 17 test groups), and the global gap could not separate the two close species of `tests/test_data/russula_kat_oly_191.fasta` at any setting. Inside refinement, where a scope is one small neighborhood, the global gap agreed better with supertree clades and curated names on test sets of 4,610 sequences and up, and the handling of neighborhoods without a gap is built on it.
 
 ## Algorithm Details
 
@@ -928,7 +955,7 @@ With `--distance spoa`, each scope gets one SPOA multiple sequence alignment of 
 
 - **AMI = 1.0**: Perfect agreement between input and output (no changes), confirmed by an
   iteration that examines every neighborhood the unchanged iteration skipped
-- **Iteration Limit**: Maximum of 100 iterations by default (library default: 10, or 100 when an acceptance rule is set). A run stopped by the limit has not converged, and says so
+- **Iteration Limit**: Maximum of 100 iterations by default (10 with `--accept all`, in the library). A run stopped by the limit has not converged, and says so
 
 Two more things are tracked along the way, and neither decides convergence:
 - **Per-scope Results**: A neighborhood whose result was unchanged is not clustered again until its sequences or clusters change

@@ -471,8 +471,9 @@ class TestIterationLimitDefault:
     """The library's limit follows the acceptance rule unless the caller sets one."""
 
     def test_without_an_acceptance_rule_it_stays_ten(self):
-        assert RefinementConfig().max_iterations == 10
         assert RefinementConfig(accept="all").max_iterations == 10
+        assert RefinementConfig.previous_algorithm().max_iterations == 10
+        assert RefinementConfig().max_iterations == 100      # the default has a rule
 
     @pytest.mark.parametrize("rule", ["hybrid:3", "improve"])
     def test_with_an_acceptance_rule_it_is_the_commands_hundred(self, rule):

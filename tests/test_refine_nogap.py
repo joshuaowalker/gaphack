@@ -215,7 +215,7 @@ class TestThresholds:
         from gaphack.cluster_refinement import RefinementConfig
         assert RefinementConfig(fallback_cut=True, fallback_merge=True).fallback_merge
         with pytest.raises(ValueError, match="fallback_merge needs fallback_cut"):
-            RefinementConfig(fallback_merge=True)
+            RefinementConfig(fallback_cut=False, fallback_merge=True)
 
 
 class MatrixSource:

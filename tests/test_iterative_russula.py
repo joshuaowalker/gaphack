@@ -100,7 +100,7 @@ class TestIterativeRussulaIntegration:
         }
 
         # Run iterative refinement
-        config = RefinementConfig(
+        config = RefinementConfig.previous_algorithm(
             max_full_gaphack_size=300,
             close_threshold=0.02,  # Required parameter
             max_iterations=10,
@@ -163,7 +163,7 @@ class TestIterativeRussulaIntegration:
         print(f"\nInitial state: {len(initial_clusters)} clusters (avg size: {cluster_size})")
 
         # Run iterative refinement
-        config = RefinementConfig(
+        config = RefinementConfig.previous_algorithm(
             max_full_gaphack_size=300,
             close_threshold=0.02,  # Use max_lump as threshold
             max_iterations=10,

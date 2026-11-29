@@ -746,7 +746,7 @@ class TestContextFreeRefinement:
         from gaphack.cluster_refinement import RefinementConfig, refine_clusters
         config = RefinementConfig(close_threshold=0.02, max_iterations=20, search_method="vsearch",
                                   distance_method="affine", accept="hybrid:3", split_pass=True,
-                                  placement=True, distance_cache=tmp)
+                                  placement=True, distance_cache=tmp, fallback_cut=False)
         return refine_clusters(all_clusters=start, sequences=sequences, headers=headers,
                                min_split=0.005, max_lump=0.02, target_percentile=95, config=config)
 
@@ -773,7 +773,8 @@ class TestContextFreeRefinement:
         def run(fallback_cut=False):
             config = RefinementConfig(max_iterations=20, search_method="vsearch", distance_method="affine",
                                       accept="hybrid:3", split_pass=True, placement=True,
-                                      distance_cache=tmp_path, fallback_cut=fallback_cut)
+                                      distance_cache=tmp_path, fallback_cut=fallback_cut,
+                                      fallback_merge=False)
             return refine_clusters(all_clusters=start, sequences=sequences, headers=headers,
                                    min_split=None, max_lump=None, target_percentile=95, config=config,
                                    thresholds=MismatchThresholds(min_split=3, max_lump=12, placement_margin=3))
@@ -811,7 +812,7 @@ class TestContextFreeRefinement:
         for split_max_size in (None, 7):
             config = RefinementConfig(max_full_gaphack_size=250, max_iterations=20, search_method="vsearch",
                                       distance_method="affine", accept="hybrid:3", split_pass=True,
-                                      placement=True, split_max_size=split_max_size)
+                                      placement=True, split_max_size=split_max_size, fallback_cut=False)
             refined, _ = refine_clusters(all_clusters=start, sequences=sequences, headers=headers,
                                          min_split=0.005, max_lump=0.02, target_percentile=95, config=config)
             assert sorted(h for m in refined.values() for h in m) == sorted(headers)
@@ -830,7 +831,7 @@ class TestContextFreeRefinement:
         start = {"start_a": headers[:half], "start_b": headers[half:]}
         config = RefinementConfig(close_threshold=0.02, max_iterations=20, search_method="vsearch",
                                   distance_method="affine", accept="hybrid:3", split_pass=True,
-                                  placement=True, partial_fraction=0.75)
+                                  placement=True, partial_fraction=0.75, fallback_cut=False)
         refined, info = refine_clusters(all_clusters=start, sequences=sequences, headers=headers,
                                         min_split=0.005, max_lump=0.02, target_percentile=95, config=config)
         assert sorted(h for m in refined.values() for h in m) == sorted(headers)
@@ -846,7 +847,7 @@ class TestContextFreeRefinement:
 
         def refine(sequences, headers, start):
             config = RefinementConfig(max_iterations=20, search_method="vsearch", distance_method="affine",
-                                      accept="hybrid:3", split_pass=True, placement=True)
+                                      accept="hybrid:3", split_pass=True, placement=True, fallback_cut=False)
             refined, _ = refine_clusters(
                 all_clusters=start, sequences=sequences, headers=headers, min_split=None, max_lump=None,
                 target_percentile=95, config=config,

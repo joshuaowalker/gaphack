@@ -41,8 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `hp_normalize_min_length=6`. `calculate_distance_matrix` and `BlastAnalyzer` align each pair
   on its own (`distance_method="affine"`; `"spoa"` for the earlier way), in the calling
   process: `calculate_distance_matrix` takes `num_threads` for worker processes, which large
-  inputs need. `refine_clusters` keeps the 0.7.x algorithm, SPOA distances included, unless
-  asked for the new one.
+  inputs need. `refine_clusters` and `RefinementConfig` default to what the `gaphack-refine`
+  command does, so they need vsearch; `RefinementConfig.previous_algorithm()` is the
+  configuration they had before, and a call that passes fractional thresholds with the
+  default configuration stops and says so.
 - **Requirements.** adjusted-identity 0.2.11 or later, Biopython 1.80 or later, and vsearch
   for `gaphack-refine`'s defaults. SPOA only for `--distance spoa`.
 
@@ -216,8 +218,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allowed 3 mismatches at a median length of 609 but only 2 at 600 or 582, and that one mismatch
   changed a 21,839-sequence result from 4,238 to 3,622 clusters. The defaults are for full ITS
   (median 500 to 699 bp). At other lengths they scale with length, with a warning, and explicit
-  counts are used as given. The `refine_clusters` library call still accepts fractions, and
-  takes `thresholds` (`MismatchThresholds`) as the alternative.
+  counts are used as given. In the library, `refine_clusters` takes `thresholds`
+  (`MismatchThresholds`), and the default counts when given none; fractions are accepted
+  only by the previous algorithm.
 - **gaphack-refine's default fast-merge cutoff is 4 mismatches**, one above what
   `--min-split 0.005`, the other tools' default before this release, means on full ITS. On ITS
   test sets of 334 to 21,839 sequences, 4 cut fewer supertree clades and agreed better with
@@ -288,11 +291,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `gaphack-refine --max-iterations` now defaults to 100 (was 10). Runs that examine every
   neighborhood before stopping (see Fixed) need more iterations: 5 to 45 on six ITS test sets
   of 334 to 21,839 sequences. A run stopped by the limit has not settled, and reports it.
-- **The library's iteration limit follows the acceptance rule.** `RefinementConfig` used to
-  stop at 10 iterations unless told otherwise, which is too few once an acceptance rule is
-  set: such a run needs up to 45 on the test sets and would end unsettled. Left unset,
-  `max_iterations` is now 100 with `accept="hybrid:N"` or `"improve"`, and stays 10 with
-  `accept="all"`, the library default.
+- **The library defaults of refinement are those of the command.** `RefinementConfig()` and
+  `refine_clusters(clusters, sequences, headers)` now give what `gaphack-refine` gives by
+  default: pairwise distances, a vsearch proximity graph, `hybrid:3`, the fallback cut and
+  its merge, both final stages, scopes of up to 1,000 sequences, thresholds of 4 and 12
+  mismatches, and up to 100 iterations (10 with `accept="all"`, where a run may never
+  settle). They were the 0.7.x algorithm until now, which made the library and the command
+  two different programs. `RefinementConfig.previous_algorithm()` returns that configuration.
+  A call that passes fractional `min_split` and `max_lump` with the default configuration
+  stops with a message that names the three ways on; with `previous_algorithm()` it runs as
+  before. The library still writes no checkpoints unless asked.
+- **`gaphack-refine` takes `-t`/`--threads`**, like `gaphack` and `gaphack-analyze`: the number
+  of worker processes for the pairwise alignments, and of threads for the searches. It used
+  every core, with no way to say otherwise. 0 runs in a single process. The clusters do not
+  depend on it: three test sets give the same result with 0, 2 and all cores. In the library
+  it is `RefinementConfig(num_threads=...)`.
+- **`gaphack-refine` takes `-v`, `--no-progress`, `-i` and `-o`.** `-v` is `--log-level DEBUG`,
+  as `-v` is in the other commands. `--no-progress` turns the progress bars off, which nothing
+  did: `--show-progress` was on by default and could not be unset (it is still accepted). `-i`
+  and `-o` are short for `--input-dir` and `--output-dir`.
 - **`gaphack-refine --random-seed` is deprecated.** It never had an effect: seeds are taken
   in a fixed order, so the same input always gives the same result. The option is still
   accepted, with a warning.
@@ -303,8 +320,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of mismatches at each scope's median length, and this release's fixes to the clustering
   algorithm and to medoids still apply. On a 334-sequence test set, 0.7.2 gave 32 clusters
   and this command 36, with an adjusted Rand index of 0.915 between the two. Without the last
-  five options, which restore 0.7.x defaults, the index was 0.541. The `refine_clusters`
-  library call keeps the 0.7.x algorithm by default.
+  five options, which restore 0.7.x defaults, the index was 0.541. In the library the same
+  configuration is `RefinementConfig.previous_algorithm()`.
 
 ### Removed
 - **`gaphack-refine --renumber`.** It did nothing: clusters were always renumbered by size

@@ -229,8 +229,12 @@ class ClusterGraph:
                  medoid_computation_cache: Optional[Dict[frozenset, int]] = None,
                  hp_normalize_min_length: int = 6,
                  distance_store=None,
-                 cluster_order: Optional[Dict[str, int]] = None):
+                 cluster_order: Optional[Dict[str, int]] = None,
+                 num_threads: Optional[int] = None):
         """Initialize K-NN proximity graph.
+
+        ``num_threads`` limits the worker processes and search threads the graph may use
+        (None: every core; 0 or 1: none beside this process).
 
         Args:
             clusters: Dictionary mapping cluster_id -> list of sequence headers
@@ -260,6 +264,7 @@ class ClusterGraph:
         """
         self.distance_store = distance_store
         self.cluster_order = cluster_order
+        self.num_threads = num_threads
         self.clusters = clusters
         self.sequences = sequences
         self.headers = headers
@@ -345,8 +350,8 @@ class ClusterGraph:
             return
 
         # Use parallel execution for larger datasets
-        if len(uncached_clusters) >= 20:
-            num_workers = min(os.cpu_count() or 4, len(uncached_clusters))
+        if len(uncached_clusters) >= 20 and self._pool_size(len(uncached_clusters)) > 1:
+            num_workers = self._pool_size(len(uncached_clusters))
             logger.debug(f"Using {num_workers} workers for parallel medoid computation")
 
             with ProcessPoolExecutor(max_workers=num_workers) as executor:
@@ -386,6 +391,11 @@ class ClusterGraph:
                 self.medoid_cache[cluster_id] = medoid_idx
 
         logger.debug(f"Computed medoids for all clusters")
+
+    def _pool_size(self, tasks: int) -> int:
+        """Worker processes for this many tasks, within the limit the caller set."""
+        limit = (os.cpu_count() or 4) if self.num_threads is None else max(1, self.num_threads)
+        return min(limit, tasks)
 
     def _find_cluster_medoid(self, cluster_headers: List[str]) -> int:
         """Find medoid (sequence with minimum total distance to all others in cluster).
@@ -587,6 +597,8 @@ class ClusterGraph:
             )
         else:
             raise ValueError(f"Unknown search method: {self.search_method}. Choose 'blast' or 'vsearch'.")
+        if self.num_threads is not None:
+            self.neighborhood_finder.max_threads = max(1, self.num_threads)
 
         # Step 4: Batch query all unique medoid sequences against the database
         # Each unique sequence represents one or more clusters
@@ -626,8 +638,8 @@ class ClusterGraph:
         search_result_items = list(search_results.items())
 
         # Use parallel execution for larger datasets
-        if len(search_result_items) >= 20:
-            num_workers = min(os.cpu_count() or 4, len(search_result_items))
+        if len(search_result_items) >= 20 and self._pool_size(len(search_result_items)) > 1:
+            num_workers = self._pool_size(len(search_result_items))
             logger.debug(f"Using {num_workers} workers for parallel K-NN query processing")
 
             with ProcessPoolExecutor(max_workers=num_workers,

@@ -92,7 +92,7 @@ class TestRefinementConvergence:
         half = len(headers) // 2
         start = {"start_a": headers[:half], "start_b": headers[half:]}
 
-        config = RefinementConfig(close_threshold=0.02, max_iterations=10)
+        config = RefinementConfig.previous_algorithm(close_threshold=0.02, max_iterations=10)
         with patch.object(cluster_refinement, "ClusterGraph",
                           wraps=cluster_refinement.ClusterGraph) as graph_spy:
             refined, info = refine_clusters(
@@ -131,7 +131,7 @@ class TestRefinementConvergence:
             return refine_clusters(
                 all_clusters=start, sequences=sequences, headers=headers,
                 min_split=0.005, max_lump=0.02, target_percentile=95,
-                config=RefinementConfig(close_threshold=0.02, max_iterations=max_iterations),
+                config=RefinementConfig.previous_algorithm(close_threshold=0.02, max_iterations=max_iterations),
             )
 
         free, free_info = run(10)

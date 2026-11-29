@@ -685,9 +685,9 @@ def main():
     )
 
     # Required arguments
-    parser.add_argument('--input-dir', required=True, type=Path,
+    parser.add_argument('-i', '--input-dir', required=True, type=Path,
                        help='Directory containing cluster FASTA files (one per cluster)')
-    parser.add_argument('--output-dir', required=True, type=Path,
+    parser.add_argument('-o', '--output-dir', required=True, type=Path,
                        help='Output directory for refined clusters')
 
     # Refinement parameters
@@ -801,10 +801,18 @@ def main():
                        help='Write directly to output-dir (no timestamped subdirectory)')
 
     # Other options
+    parser.add_argument('-t', '--threads', type=int, default=None,
+                       help='Number of worker processes for the pairwise alignments, and of threads '
+                            'for the searches (default: auto-detect, 0: single-process). Results do '
+                            'not depend on it')
+    parser.add_argument('--no-progress', action='store_true',
+                       help='Do not show progress bars')
     parser.add_argument('--show-progress', action='store_true', default=True,
-                       help='Show progress bars (default: True)')
+                       help=argparse.SUPPRESS)  # always was on; kept so that old command lines run
+    parser.add_argument('-v', '--verbose', action='store_true',
+                       help='Enable verbose logging (the same as --log-level DEBUG)')
     parser.add_argument('--log-level', choices=['DEBUG', 'INFO', 'WARNING', 'ERROR'],
-                       default='INFO', help='Logging verbosity (default: INFO)')
+                       default=None, help='Logging verbosity (default: INFO)')
     parser.add_argument(
         '--version',
         action='version',
@@ -829,6 +837,11 @@ def main():
         parser.error("--fallback-cut-mismatches needs --gap-method global")
     if args.split_max_size < 1:
         parser.error("--split-max-size must be at least 1")
+
+    if args.threads is not None and args.threads < 0:
+        parser.error("--threads must be 0 or more")
+    if args.log_level is None:
+        args.log_level = 'DEBUG' if args.verbose else 'INFO'
 
     # Configure logging
     logging.basicConfig(
@@ -950,7 +963,8 @@ def main():
             fallback_cut=not args.no_fallback_cut,
             split_max_size=args.split_max_size,
             fallback_merge=not (args.no_fallback_cut or args.no_fallback_merge
-                                or args.gap_method != 'global')
+                                or args.gap_method != 'global'),
+            num_threads=args.threads
         )
 
         refinement_id_generator = ClusterIDGenerator(stage_name="refined", refinement_count=0)
@@ -976,7 +990,7 @@ def main():
             target_percentile=args.target_percentile,
             config=config,
             cluster_id_generator=refinement_id_generator,
-            show_progress=args.show_progress,
+            show_progress=not args.no_progress,
             checkpoint_frequency=args.checkpoint_frequency,
             checkpoint_output_dir=args.output_dir,
             header_mapping=header_mapping,

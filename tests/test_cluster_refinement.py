@@ -26,11 +26,31 @@ class TestRefinementConfig:
         """Test RefinementConfig with default parameters."""
         config = RefinementConfig()
 
-        assert config.max_full_gaphack_size == 300
+        # The defaults are those of the gaphack-refine command
+        assert config.max_full_gaphack_size == 1000
         assert config.close_threshold is None
-        assert config.max_iterations == 10
+        assert config.max_iterations == 100
         assert config.k_neighbors == 20
-        assert config.search_method == "blast"
+        assert config.search_method == "vsearch"
+        assert (config.distance_method, config.accept) == ("affine", "hybrid:3")
+        assert config.split_pass and config.placement and config.fallback_cut and config.fallback_merge
+        assert config.split_max_size == 300 and config.num_threads is None
+
+    def test_the_configuration_of_earlier_releases_has_a_name(self):
+        """What the defaults were before 0.8.0."""
+        config = RefinementConfig.previous_algorithm()
+        assert config.max_full_gaphack_size == 300 and config.max_iterations == 10
+        assert (config.search_method, config.distance_method, config.accept) == ("blast", "spoa", "all")
+        assert not (config.split_pass or config.placement or config.fallback_cut or config.fallback_merge)
+        assert config.split_max_size is None
+        changed = RefinementConfig.previous_algorithm(close_threshold=0.03, max_iterations=4)
+        assert (changed.close_threshold, changed.max_iterations, changed.distance_method) == (0.03, 4, "spoa")
+
+    def test_the_merge_goes_with_the_cut(self):
+        assert RefinementConfig(fallback_cut=False).fallback_merge is False
+        assert RefinementConfig(fallback_merge=False).fallback_cut is True
+        with pytest.raises(ValueError, match="fallback_merge needs fallback_cut"):
+            RefinementConfig(fallback_cut=False, fallback_merge=True)
 
     def test_custom_initialization(self):
         """Test RefinementConfig with custom parameters."""

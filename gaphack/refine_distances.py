@@ -147,9 +147,17 @@ def make_aligner():
     return aligner
 
 
+def make_edlib_params(hp_normalize_min_length: int):
+    """Scoring of the quick (edlib) distance that prefilters near-list candidates."""
+    import adjusted_identity as ai
+    return ai.AdjustmentParams(
+        end_skip_distance=0, normalize_homopolymers=True, handle_iupac_overlap=True,
+        normalize_indels=True, max_repeat_motif_length=1,
+        hp_normalize_min_length=hp_normalize_min_length)
+
+
 def _init_worker(sequences: List[str], length: int, hp_normalize_min_length: int) -> None:
     global _worker_sequences, _worker_length, _worker_hp, _worker_aligner, _worker_edlib_params
-    import adjusted_identity as ai
     from .utils import pair_score_cache
 
     # A worker aligns each pair once, so the pair-score cache would never hit here, and it
@@ -159,10 +167,7 @@ def _init_worker(sequences: List[str], length: int, hp_normalize_min_length: int
 
     _worker_sequences, _worker_length, _worker_hp = sequences, length, hp_normalize_min_length
     _worker_aligner = make_aligner()
-    _worker_edlib_params = ai.AdjustmentParams(
-        end_skip_distance=0, normalize_homopolymers=True, handle_iupac_overlap=True,
-        normalize_indels=True, max_repeat_motif_length=1,
-        hp_normalize_min_length=hp_normalize_min_length)
+    _worker_edlib_params = make_edlib_params(hp_normalize_min_length)
 
 
 def _aligned_rows(a: str, b: str) -> Tuple[str, str]:
@@ -219,18 +224,24 @@ def _affine_chunk(chunk: List[Tuple[int, int]]) -> List[float]:
     return _affine_distances(chunk, _worker_sequences, _worker_length, _worker_hp, _worker_aligner)
 
 
-def _edlib_chunk(chunk: List[Tuple[int, int]]) -> List[float]:
+def _edlib_distances(chunk: List[Tuple[int, int]], sequences: List[str], length: int,
+                     params) -> List[float]:
     """Cheap adjusted-identity (edlib) distances, used only to prefilter candidates: the smaller
     of the two orientations."""
     import adjusted_identity as ai
 
     out = []
     for i, j in chunk:
-        a, b = _worker_sequences[i], _worker_sequences[j]
-        forward = ai.align_and_score(a, b, adjustment_params=_worker_edlib_params).mismatches
-        backward = ai.align_and_score(b, a, adjustment_params=_worker_edlib_params).mismatches
-        out.append(min(forward, backward) / _worker_length)
+        a, b = sequences[i], sequences[j]
+        forward = ai.align_and_score(a, b, adjustment_params=params).mismatches
+        backward = ai.align_and_score(b, a, adjustment_params=params).mismatches
+        out.append(min(forward, backward) / length)
     return out
+
+
+def _edlib_chunk(chunk: List[Tuple[int, int]]) -> List[float]:
+    """_edlib_distances in a worker process."""
+    return _edlib_distances(chunk, _worker_sequences, _worker_length, _worker_edlib_params)
 
 
 class _PairTable:
@@ -352,6 +363,7 @@ class PairwiseDistanceStore:
         self.workers = workers or os.cpu_count() or 4
         self.in_process = in_process
         self._aligner = None
+        self._edlib_params = None
         self._table = _PairTable()
         self._pool: Optional[ProcessPoolExecutor] = None
         self.near: Optional[_NearLists] = None
@@ -470,7 +482,8 @@ class PairwiseDistanceStore:
             subprocess.run(["vsearch", "--usearch_global", str(fasta), "--db", str(fasta),
                             "--id", str(vsearch_id), "--maxaccepts", str(maxaccepts),
                             "--maxrejects", str(maxrejects), "--self", "--userout", str(hits),
-                            "--userfields", "query+target", "--threads", str(threads or self.workers),
+                            "--userfields", "query+target",
+                            "--threads", str(threads or (1 if self.in_process else self.workers)),
                             "--quiet"], check=True)
             raw = np.loadtxt(hits, dtype=np.int64, ndmin=2) if hits.stat().st_size else np.empty((0, 2), dtype=np.int64)
         if not raw.size:
@@ -484,7 +497,14 @@ class PairwiseDistanceStore:
         low = (keys >> np.uint64(32)).astype(np.int64)
         high = (keys & np.uint64(0xFFFFFFFF)).astype(np.int64)
         if prefilter is not None and n_candidates:
-            cheap = self._map(_edlib_chunk, list(zip(low.tolist(), high.tolist())))
+            pairs = list(zip(low.tolist(), high.tolist()))
+            if self.in_process:
+                if self._edlib_params is None:
+                    self._edlib_params = make_edlib_params(self.hp_normalize_min_length)
+                cheap = np.array(_edlib_distances(pairs, self.rows, self.length, self._edlib_params),
+                                 dtype=np.float64)
+            else:
+                cheap = self._map(_edlib_chunk, pairs)
             keep = cheap <= prefilter
             low, high = low[keep], high[keep]
         distances = self._row_distances(low, high)
@@ -584,10 +604,13 @@ class PairwiseDistanceStore:
 def build_distance_store(headers: Sequence[str], sequences: Sequence[str], radius: float,
                          hp_normalize_min_length: int = 6,
                          cache_directory: Optional[Union[str, Path]] = None,
-                         workers: Optional[int] = None) -> PairwiseDistanceStore:
+                         workers: Optional[int] = None,
+                         in_process: bool = False) -> PairwiseDistanceStore:
     """A store with near-neighbour lists out to ``radius``, loaded from a matching saved cache
-    when there is one."""
-    store = PairwiseDistanceStore(headers, sequences, hp_normalize_min_length, workers)
+    when there is one. ``workers`` processes align (and as many vsearch threads search);
+    ``in_process`` aligns in this process, with one vsearch thread."""
+    store = PairwiseDistanceStore(headers, sequences, hp_normalize_min_length, workers,
+                                  in_process=in_process)
     if cache_directory is not None and store.load(cache_directory, radius) and store.near is not None:
         logger.info(f"Loaded pairwise distances from {store.cache_path(cache_directory)}")
         return store
