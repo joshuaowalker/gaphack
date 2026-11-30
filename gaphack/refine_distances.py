@@ -195,6 +195,15 @@ def align_pair(aligner, a: str, b: str) -> Tuple[str, str]:
     return "".join(row_a), "".join(row_b)
 
 
+def check_not_empty(sequences: Sequence[str], headers: Optional[Sequence[str]] = None) -> None:
+    """Raise ValueError naming the first empty sequence: a pair with one cannot be aligned."""
+    for position, sequence in enumerate(sequences):
+        if not sequence:
+            name = f" ({headers[position]})" if headers is not None else ""
+            raise ValueError(f"Sequence {position + 1}{name} is empty: every sequence needs at "
+                             f"least one base")
+
+
 def score_pair(aligner, a: str, b: str, length: int, hp_normalize_min_length: int):
     """The context-free distance of one pair, as an MSADistanceResult.
 
@@ -205,8 +214,11 @@ def score_pair(aligner, a: str, b: str, length: int, hp_normalize_min_length: in
     from .utils import compute_msa_distance_detailed, replace_terminal_gaps
 
     row_a, row_b = replace_terminal_gaps(list(align_pair(aligner, a, b)))
+    # The two rows belong to this pair alone, so the pair-score cache is left out: it could
+    # never hit, and in a long-lived process it would hold up to its full size in strings
     return compute_msa_distance_detailed(row_a, row_b, len(a), len(b), length,
-                                         hp_normalize_min_length=hp_normalize_min_length)
+                                         hp_normalize_min_length=hp_normalize_min_length,
+                                         use_cache=False)
 
 
 def _affine_distances(chunk: List[Tuple[int, int]], sequences: List[str], length: int,
@@ -348,6 +360,7 @@ class PairwiseDistanceStore:
         self.index: Dict[str, int] = {h: i for i, h in enumerate(self.headers)}
         if len(self.index) != len(self.headers):
             raise ValueError("Headers must be unique")
+        check_not_empty(sequences, self.headers)
         upper = [s.upper() for s in sequences]
         self.n = len(upper)
         self.length = int(np.median([len(s) for s in upper])) if length is None else length

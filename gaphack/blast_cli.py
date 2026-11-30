@@ -240,6 +240,7 @@ Output fields:
 
         if args.organism:
             from .utils import orient_sequences
+            query_header = headers[0]
             sequences, headers, orient_warnings = orient_sequences(
                 sequences, headers, organism=args.organism
             )
@@ -247,6 +248,13 @@ Output fields:
                 logging.warning(w)
             if not sequences:
                 logging.error("No sequences remaining after orientation filtering")
+                sys.exit(1)
+            if headers[0] != query_header:
+                # Orientation leaves out records it cannot place; without this check the first
+                # hit would be analyzed as if it were the query
+                logging.error(f"The query (the first record, {query_header}) was left out by "
+                              f"orientation: pyitsx could not orient it or reports it as "
+                              f"chimeric. Check the record, or run without --organism.")
                 sys.exit(1)
 
         logging.info(f"Query: {headers[0]}")

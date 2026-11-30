@@ -202,12 +202,13 @@ class PairwiseDistanceProvider(DistanceProvider):
                 Windows). A set too small to be worth a pool is aligned in this process anyway.
 
         Raises:
-            ValueError: If no sequences are given
+            ValueError: If no sequences are given, or one of them is empty
         """
-        from .refine_distances import make_aligner
+        from .refine_distances import check_not_empty, make_aligner
 
         if not sequences:
             raise ValueError("Cannot create a pairwise distance provider with an empty sequence list")
+        check_not_empty(sequences, headers)
 
         self.sequences = sequences
         self.headers = headers if headers is not None else [f"seq_{i}" for i in range(len(sequences))]
