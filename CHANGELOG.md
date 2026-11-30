@@ -56,6 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   output, with a warning for each. Needs the optional dependency:
   `pip install "gaphack[orientation]"`. On a 50-sequence Russula test file, two of the seven
   records of one species are on the reverse strand and form a cluster of their own without it.
+  `gaphack-blast` stops if the query, its first record, is among those left out. `gaphack
+  --target` finds its targets in the input before orientation, so a target on the reverse
+  strand is still found.
 - `tie_break_epsilon` parameter on `GapOptimizedClustering`, exposed as
   `--tie-break-epsilon` on `gaphack` and `gaphack-refine` and plumbed through
   refinement's internal gapHACk calls. **Default "auto"** derives epsilon per
@@ -451,6 +454,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `gaphack-blast` now say that SPOA was not found, instead of blaming divergent sequences. A
   missing or empty input folder, and thresholds that contradict each other, are reported in
   one line without a traceback.
+- **An empty sequence is reported by name.** With the default distances, `gaphack-blast`,
+  `gaphack-analyze`, `BlastAnalyzer` and `calculate_distance_matrix` stop with "Sequence 6
+  (name) is empty". In 0.7.x `gaphack-blast` wrote a result with the query alone in its
+  cluster, the failed alignment only among its warnings (`--distance spoa` still does when
+  called from Python).
+- **A negative `--threads`** on `gaphack` and `gaphack-analyze` is refused when the options
+  are read, where it used to fail later with "max_workers must be greater than 0".
 
 ### Documentation
 - Documented low-coverage "bridge" sequences (e.g. conserved-region-only partials)
@@ -467,6 +477,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`--organism`), and gaphack-refine's distances as the pairwise ones they are by default.
 - Removed `tests/PHASE4_SUMMARY.md` and `tests/BASELINE_UPDATE.md`. They described test
   modules that were removed in 2025, and run-time and quality thresholds that no test checks.
+- The "Basic Usage" example in the README runs under `if __name__ == "__main__":`. As it
+  stood, on macOS and Windows every worker process ran the script again and failed, and the
+  result came only after their tracebacks. The example for web applications passes
+  `num_threads=0`. The README also says where `pip install` needs a compiler (Windows and
+  Linux ARM), and its links work from the PyPI page.
 
 ### Tests
 - Regression tests for max_lump gate enforcement and initial-config tracking

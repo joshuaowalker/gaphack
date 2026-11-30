@@ -44,20 +44,23 @@ def split_partials(headers: Sequence[str], sequences: Sequence[str],
     return full, partial, threshold
 
 
-def _overlap_chunk(chunk: List[Tuple[int, int]]) -> List[float]:
+def _overlap_distances(chunk: List[Tuple[int, int]], sequences: List[str], length: int,
+                       hp_normalize_min_length: int, aligner) -> List[float]:
     """Distances normalized by each pair's overlap; NaN when a pair cannot be scored."""
-    from .utils import compute_msa_distance_detailed, replace_terminal_gaps
-
     out = []
     for i, j in chunk:
-        a, b = rd._worker_sequences[i], rd._worker_sequences[j]
+        a, b = sequences[i], sequences[j]
         if a > b:
             a, b = b, a
-        row_a, row_b = replace_terminal_gaps(list(rd._aligned_rows(a, b)))
-        result = compute_msa_distance_detailed(row_a, row_b, len(a), len(b), rd._worker_length,
-                                               hp_normalize_min_length=rd._worker_hp)
+        result = rd.score_pair(aligner, a, b, length, hp_normalize_min_length)
         out.append(result.distance_pairwise if result.is_valid else float("nan"))
     return out
+
+
+def _overlap_chunk(chunk: List[Tuple[int, int]]) -> List[float]:
+    """_overlap_distances in a worker process, on the worker's own copy of the sequences."""
+    return _overlap_distances(chunk, rd._worker_sequences, rd._worker_length, rd._worker_hp,
+                              rd._worker_aligner)
 
 
 def _search(partials: List[str], targets: List[str], threads: int) -> np.ndarray:
@@ -85,6 +88,9 @@ def place_partials(clusters: Dict[str, List[str]], partial_headers: Sequence[str
     The link to a cluster is the median distance to the members the partial hits. Returns the
     new clusters and one record per partial, whose ``status`` is ``placed``, ``ambiguous`` (the
     runner-up is within ``margin``), ``too_far`` (beyond ``max_lump``) or ``no_hit``.
+
+    ``workers``: None for every core, 0 to align in this process (no worker processes), or a
+    number of worker processes. The result does not depend on it.
     """
     import os
 
@@ -95,22 +101,26 @@ def place_partials(clusters: Dict[str, List[str]], partial_headers: Sequence[str
     cluster_at = {h: cid for cid, members in clusters.items() for h in members}
     partial_sequences = [sequence_of[h].upper() for h in partial_headers]
     target_sequences = [sequence_of[h].upper() for h in target_headers]
-    workers = (os.cpu_count() or 4) if workers is None else max(1, workers)
-    pairs = _search(partial_sequences, target_sequences, workers)
+    workers = (os.cpu_count() or 4) if workers is None else max(0, workers)
+    pairs = _search(partial_sequences, target_sequences, max(1, workers))
 
     links: Dict[int, Dict[str, List[float]]] = {i: {} for i in range(len(partial_headers))}
     if len(pairs):
         offset = len(partial_sequences)
         work = [(int(q), int(t) + offset) for q, t in pairs]
         length = int(np.median([len(s) for s in target_sequences]))
-        size = max(64, len(work) // (workers * 8) + 1)
-        chunks = [work[k:k + size] for k in range(0, len(work), size)]
         distances: List[float] = []
-        with ProcessPoolExecutor(workers, initializer=rd._init_worker,
-                                 initargs=(partial_sequences + target_sequences, length,
-                                           hp_normalize_min_length)) as pool:
-            for scored in pool.map(_overlap_chunk, chunks):
-                distances.extend(scored)
+        if workers == 0:
+            distances = _overlap_distances(work, partial_sequences + target_sequences, length,
+                                           hp_normalize_min_length, rd.make_aligner())
+        else:
+            size = max(64, len(work) // (workers * 8) + 1)
+            chunks = [work[k:k + size] for k in range(0, len(work), size)]
+            with ProcessPoolExecutor(workers, initializer=rd._init_worker,
+                                     initargs=(partial_sequences + target_sequences, length,
+                                               hp_normalize_min_length)) as pool:
+                for scored in pool.map(_overlap_chunk, chunks):
+                    distances.extend(scored)
         for (q, t), distance in zip(work, distances):
             if distance == distance:  # not NaN
                 links[q].setdefault(cluster_at[target_headers[t - offset]], []).append(distance)

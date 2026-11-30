@@ -1886,10 +1886,14 @@ def refine_clusters(
     """
     if config is None:
         config = RefinementConfig()
+    close_carried = False
     if thresholds is None and min_split is None and max_lump is None:
-        # The command's defaults: whole mismatches (4, 12, margin 4, cut 8 on full ITS)
+        # The command's defaults: whole mismatches (4, 12, margin 4, cut 8 on full ITS).
+        # config.close_threshold, a fraction, is carried as the command carries its
+        # deprecated --close-threshold: rounded to mismatches, never below max-lump
         from .refine_thresholds import MismatchThresholds
-        thresholds = MismatchThresholds()
+        thresholds = MismatchThresholds(legacy_close_fraction=config.close_threshold)
+        close_carried = True
     if thresholds is None:
         if min_split is None or max_lump is None:
             raise ValueError("Give thresholds, or both min_split and max_lump")
@@ -1898,7 +1902,8 @@ def refine_clusters(
                              "which is a count of mismatches. Leave them out for the default counts, "
                              "give thresholds=MismatchThresholds(...), or use "
                              "RefinementConfig.previous_algorithm() or fallback_cut=False")
-    elif min_split is not None or max_lump is not None or config.close_threshold is not None:
+    elif (min_split is not None or max_lump is not None
+          or (config.close_threshold is not None and not close_carried)):
         raise ValueError("Give thresholds or fractional cutoffs, not both")
 
     from .refinement_types import ClusterIDGenerator

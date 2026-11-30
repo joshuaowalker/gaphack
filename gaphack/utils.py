@@ -599,7 +599,8 @@ def compute_msa_distance_detailed(seq1_aligned: str, seq2_aligned: str,
                                    original_len1: Optional[int] = None,
                                    original_len2: Optional[int] = None,
                                    normalization_length: Optional[int] = None,
-                                   hp_normalize_min_length: int = 6) -> MSADistanceResult:
+                                   hp_normalize_min_length: int = 6,
+                                   use_cache: bool = True) -> MSADistanceResult:
     """Compute distance between two sequences from an MSA, returning detailed results.
 
     Uses standardized MycoBLAST-style adjustment parameters to score a
@@ -616,6 +617,11 @@ def compute_msa_distance_detailed(seq1_aligned: str, seq2_aligned: str,
                              median sequence length in MSA). Required.
         hp_normalize_min_length: adjusted-identity's homopolymer threshold: length
                              differences in shorter runs count as edits.
+        use_cache: Look the pair up in, and add it to, ``pair_score_cache``. Right for rows
+                   of a shared alignment, where the same strings come back. Pass False for
+                   a pair aligned on its own: its two rows exist nowhere else, so the cache
+                   could never hit and would only keep them alive. The result is the same
+                   either way.
 
     Returns:
         MSADistanceResult with both distance metrics, or invalid result if
@@ -651,7 +657,7 @@ def compute_msa_distance_detailed(seq1_aligned: str, seq2_aligned: str,
     # Reuse the result if this exact aligned pair has been scored before (with the same
     # homopolymer threshold, which changes the mismatch count)
     cache_key = (seq1_aligned, seq2_aligned, hp_normalize_min_length)
-    cached = pair_score_cache.get(cache_key)
+    cached = pair_score_cache.get(cache_key) if use_cache else None
     if cached is not None:
         overlap_len, mismatches = cached
         seq1_clean = seq2_clean = None
@@ -660,7 +666,8 @@ def compute_msa_distance_detailed(seq1_aligned: str, seq2_aligned: str,
         seq1_clean, seq2_clean = filter_msa_positions(seq1_aligned, seq2_aligned)
         overlap_len = len(seq1_clean)
         mismatches = None
-        pair_score_cache.put(cache_key, overlap_len, None)
+        if use_cache:
+            pair_score_cache.put(cache_key, overlap_len, None)
 
     # Check minimum overlap - must be ≥50% of the shorter sequence
     min_required_overlap = min(original_len1, original_len2) * MIN_OVERLAP_FRACTION
@@ -684,7 +691,8 @@ def compute_msa_distance_detailed(seq1_aligned: str, seq2_aligned: str,
         except Exception as e:
             logging.warning(f"Alignment scoring failed: {e}")
             return invalid_result()
-        pair_score_cache.put(cache_key, overlap_len, mismatches)
+        if use_cache:
+            pair_score_cache.put(cache_key, overlap_len, mismatches)
 
     # Calculate both distance metrics
     if normalization_length is not None and normalization_length > 0:
@@ -1059,6 +1067,18 @@ def save_clusters_to_file(clusters: List[List[int]],
         output_text = format_cluster_output(clusters, singletons, headers)
         with open(output_path, 'w') as f:
             f.write(output_text)
+
+
+def thread_count(value: str) -> int:
+    """argparse type of -t / --threads: a whole number, 0 or more."""
+    import argparse
+    try:
+        count = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a whole number")
+    if count < 0:
+        raise argparse.ArgumentTypeError(f"{value!r} must be 0 or more")
+    return count
 
 
 def validate_sequences(sequences: List[str]) -> Tuple[bool, List[str]]:

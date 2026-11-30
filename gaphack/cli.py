@@ -19,7 +19,8 @@ from .utils import (
     orient_sequences,
     calculate_distance_matrix,
     save_clusters_to_file,
-    validate_sequences
+    validate_sequences,
+    thread_count
 )
 
 
@@ -38,6 +39,26 @@ def setup_logging(verbose: bool = False):
         format='%(asctime)s - %(levelname)s - %(message)s',
         datefmt='%Y-%m-%d %H:%M:%S'
     )
+
+
+def _match_targets(sequences, headers, target_sequences, target_headers):
+    """The target sequences found in the input, by content.
+
+    One dict per target found: ``target_header``, ``input_header`` and ``index`` (of the first
+    input record with that sequence). A target that is not in the input is logged and left out.
+    """
+    first_index = {}
+    for i, seq in enumerate(sequences):
+        first_index.setdefault(seq.upper().strip(), i)
+    matched = []
+    for target_header, target_seq in zip(target_headers, target_sequences):
+        index = first_index.get(target_seq.upper().strip())
+        if index is None:
+            logging.warning(f"Target sequence '{target_header}' not found in input sequences")
+            continue
+        matched.append({'target_header': target_header, 'input_header': headers[index], 'index': index})
+        logging.debug(f"Matched target '{target_header}' to input sequence {index} '{headers[index]}'")
+    return matched
 
 
 def main():
@@ -206,7 +227,7 @@ Examples:
     )
     parser.add_argument(
         '-t', '--threads',
-        type=int,
+        type=thread_count,
         help='Number of worker processes, for the pairwise alignments and for the local gap search '
              '(default: auto-detect, 0: single-process)'
     )
@@ -268,6 +289,7 @@ Examples:
         target_sequences = None
         target_headers = None
         target_indices = None
+        matched_targets = None   # filled before orientation when --organism is given
         if args.target:
             target_path = Path(args.target)
             if not target_path.exists():
@@ -381,6 +403,10 @@ Examples:
 
             # Orient sequences if organism is specified
             if args.organism:
+                # Targets are matched to the input by content. Orientation turns some records
+                # around and leaves some out, so match first and follow the records by name
+                if args.target:
+                    matched_targets = _match_targets(sequences, headers, target_sequences, target_headers)
                 sequences, headers, orient_warnings = orient_sequences(
                     sequences, headers, organism=args.organism
                 )
@@ -389,6 +415,14 @@ Examples:
                 if not sequences:
                     logging.error("No sequences remaining after orientation filtering")
                     sys.exit(1)
+                if args.target:
+                    position = {h: i for i, h in enumerate(headers)}
+                    for match in matched_targets:
+                        if match['input_header'] not in position:
+                            logging.warning(f"Target sequence '{match['target_header']}' was left out by "
+                                            f"orientation (input record '{match['input_header']}')")
+                    matched_targets = [dict(match, index=position[match['input_header']])
+                                       for match in matched_targets if match['input_header'] in position]
 
             thresholds = resolve_thresholds()
 
@@ -403,31 +437,10 @@ Examples:
         
         # If target mode, find matching target sequences using sequence-based matching
         if args.target:
-            target_indices = []
-            matched_targets = []
-            
-            # Create sequence-to-index mapping for input sequences
-            input_seq_to_idx = {}
-            for i, seq in enumerate(sequences):
-                normalized_seq = seq.upper().strip()
-                if normalized_seq not in input_seq_to_idx:
-                    input_seq_to_idx[normalized_seq] = i
-            
-            # Find matching sequences
-            for i, target_seq in enumerate(target_sequences):
-                normalized_target = target_seq.upper().strip()
-                if normalized_target in input_seq_to_idx:
-                    target_idx = input_seq_to_idx[normalized_target]
-                    target_indices.append(target_idx)
-                    matched_targets.append({
-                        'target_header': target_headers[i],
-                        'input_header': headers[target_idx],
-                        'index': target_idx
-                    })
-                    logging.debug(f"Matched target '{target_headers[i]}' to input sequence {target_idx} '{headers[target_idx]}'")
-                else:
-                    logging.warning(f"Target sequence '{target_headers[i]}' not found in input sequences")
-            
+            if matched_targets is None:
+                matched_targets = _match_targets(sequences, headers, target_sequences, target_headers)
+            target_indices = [match['index'] for match in matched_targets]
+
             if not target_indices:
                 logging.error("No target sequences found matching input sequences")
                 sys.exit(1)

@@ -141,6 +141,10 @@ Aligning a pair of full ITS sequences takes about 2.3 ms on one core, and `gapha
 pip install gaphack
 ```
 
+On macOS and on Linux x86-64 every dependency installs as a prebuilt package. On Windows and on
+Linux ARM, pip compiles one of them (edlib), which needs a C++ compiler and the Python headers
+(on Debian/Ubuntu: `sudo apt-get install build-essential python3-dev`).
+
 ### External Tools
 
 `gaphack`, `gaphack-blast` and `gaphack-analyze` need nothing beyond the Python package at their defaults. `gaphack-refine` needs vsearch. Some options run other programs, which pip does not install; they must be on your `PATH`:
@@ -186,7 +190,7 @@ gaphack collybia_nuda_test.fasta \
     --verbose
 ```
 
-The example dataset contains 91 *Collybia nuda* ITS sequences from iNaturalist with known clustering structure. See [examples/README.md](examples/README.md) for more details.
+The example dataset contains 91 *Collybia nuda* ITS sequences from iNaturalist with known clustering structure. See [examples/README.md](https://github.com/joshuaowalker/gaphack/blob/main/examples/README.md) for more details.
 
 For larger datasets, use the two-stage workflow:
 
@@ -503,7 +507,7 @@ The query's cluster grows as in `gaphack --target`, with the same defaults: a hi
 - `nearest_cluster` (with `--nearest-cluster`): the cluster grown from the closest
   sequence outside the query cluster, and the barcode gap between the two at P90, P95 and P100
 
-For detailed field documentation and integration patterns, see [docs/blast_analysis_integration.md](docs/blast_analysis_integration.md).
+For detailed field documentation and integration patterns, see [docs/blast_analysis_integration.md](https://github.com/joshuaowalker/gaphack/blob/main/docs/blast_analysis_integration.md).
 
 ### Python API
 
@@ -514,39 +518,48 @@ import numpy as np
 from gaphack import GapOptimizedClustering, resolve_core_thresholds
 from gaphack import load_sequences_from_fasta, calculate_distance_matrix
 
-# Load sequences
-sequences, headers, _ = load_sequences_from_fasta("input.fasta")
 
-# Calculate the distance matrix: every pair aligned on its own, with MycoBLAST-style adjustments.
-# This aligns in the current process. For more than a few hundred sequences pass num_threads
-# (None for every core) and run the script under `if __name__ == "__main__":`, which worker
-# processes need on macOS and Windows. distance_method="spoa" gives the faster SPOA distances.
-distance_matrix = calculate_distance_matrix(sequences)
+def main():
+    # Load sequences
+    sequences, headers, _ = load_sequences_from_fasta("input.fasta")
 
-# The thresholds of the gaphack command: 6 and 12 mismatches at the median length, as the
-# distances that implement them (resolve_core_thresholds(length, 4, 16) for other counts)
-thresholds = resolve_core_thresholds(int(np.median([len(s) for s in sequences])))
+    # Calculate the distance matrix: every pair aligned on its own, with MycoBLAST-style
+    # adjustments. This aligns in the current process. For more than a few hundred sequences
+    # pass num_threads (None for every core). distance_method="spoa" gives the faster SPOA
+    # distances.
+    distance_matrix = calculate_distance_matrix(sequences)
 
-# Initialize clustering with custom parameters
-clustering = GapOptimizedClustering(
-    min_split=thresholds.min_split,   # sequences up to 6 mismatches apart are lumped
-    max_lump=thresholds.max_lump,     # clusters more than 12 mismatches apart stay split
-    gap_method='local',      # Use local gap (default)
-    alpha=0.5,               # Moderate parsimony (0.0=no penalty, 1.0=strong penalty)
-    num_threads=None,        # Auto-detect cores (default), 0 for single-process
-    show_progress=True,      # Show progress bar (default True)
-    logger=None              # Use default logger (default None)
-)
+    # The thresholds of the gaphack command: 6 and 12 mismatches at the median length, as the
+    # distances that implement them (resolve_core_thresholds(length, 4, 16) for other counts)
+    thresholds = resolve_core_thresholds(int(np.median([len(s) for s in sequences])))
 
-# Perform clustering
-clusters, singletons, metrics = clustering.cluster(distance_matrix)
+    # Initialize clustering with custom parameters
+    clustering = GapOptimizedClustering(
+        min_split=thresholds.min_split,   # sequences up to 6 mismatches apart are lumped
+        max_lump=thresholds.max_lump,     # clusters more than 12 mismatches apart stay split
+        gap_method='local',      # Use local gap (default)
+        alpha=0.5,               # Moderate parsimony (0.0=no penalty, 1.0=strong penalty)
+        num_threads=None,        # Auto-detect cores (default), 0 for single-process
+        show_progress=True,      # Show progress bar (default True)
+        logger=None              # Use default logger (default None)
+    )
 
-# Process results
-for i, cluster in enumerate(clusters):
-    print(f"Cluster {i+1}: {[headers[idx] for idx in cluster]}")
+    # Perform clustering
+    clusters, singletons, metrics = clustering.cluster(distance_matrix)
 
-print(f"Singletons: {[headers[idx] for idx in singletons]}")
-print(f"Best gap size: {metrics['best_config']['gap_size']:.4f}")
+    # Process results
+    for i, cluster in enumerate(clusters):
+        print(f"Cluster {i+1}: {[headers[idx] for idx in cluster]}")
+
+    print(f"Singletons: {[headers[idx] for idx in singletons]}")
+    print(f"Best gap size: {metrics['best_config']['gap_size']:.4f}")
+
+
+# Worker processes start by importing this script again (on macOS and Windows), so whatever
+# starts them must run under this guard. Here that is the clustering, with num_threads=None.
+# With num_threads=0 everywhere nothing starts a process and the guard is not needed.
+if __name__ == "__main__":
+    main()
 ```
 
 #### Using Pre-computed Distance Matrix (for Web Applications)
@@ -558,8 +571,9 @@ from gaphack import GapOptimizedClustering
 # If you have a pre-computed distance matrix (e.g., from a caching layer)
 distance_matrix = np.array([...])  # Your distance matrix
 
-# Cluster directly without calculating distances
-clustering = GapOptimizedClustering()
+# Cluster directly without calculating distances. num_threads=0 keeps it in this process:
+# the default starts worker processes, which a web request should not do
+clustering = GapOptimizedClustering(num_threads=0)
 clusters, singletons, metrics = clustering.cluster(distance_matrix)
 
 # The returned values use Python native types (no numpy) for JSON serialization

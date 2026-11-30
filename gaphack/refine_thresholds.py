@@ -11,6 +11,7 @@ stand for. Counts given explicitly are always used as given.
 ``MismatchThresholds`` holds gaphack-refine's five counts. ``resolve_core_thresholds`` gives
 the two of gaphack and gaphack-blast, whose defaults differ (min-split 6, not 4).
 """
+import numbers
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
 
@@ -88,6 +89,15 @@ class CoreThresholds:
                 f"mismatches, at a median length of {self.length} bp")
 
 
+def _whole_count(name: str, value) -> Optional[int]:
+    """``value`` as a Python int, or None. Any integer type will do (numpy's too), not a bool."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, numbers.Integral) or value < 0:
+        raise ThresholdError(f"{name} must be a whole number of mismatches >= 0, got {value!r}")
+    return int(value)
+
+
 def core_threshold_mode(min_split_mismatches: Optional[int] = None,
                         max_lump_mismatches: Optional[int] = None,
                         min_split: Optional[float] = None,
@@ -96,8 +106,7 @@ def core_threshold_mode(min_split_mismatches: Optional[int] = None,
     counts = (min_split_mismatches, max_lump_mismatches)
     if min_split is None and max_lump is None:
         for name, value in zip(("min-split", "max-lump"), counts):
-            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
-                raise ThresholdError(f"{name} must be a whole number of mismatches >= 0, got {value!r}")
+            _whole_count(name, value)
         if None not in counts and min_split_mismatches >= max_lump_mismatches:
             raise ThresholdError(f"min-split ({min_split_mismatches} mismatches) must be below max-lump "
                                  f"({max_lump_mismatches} mismatches)")
@@ -128,6 +137,8 @@ def resolve_core_thresholds(length: int, min_split_mismatches: Optional[int] = N
                                  f"{CORE_FRACTION_MIN_SPLIT:g}, so give a smaller one together with a "
                                  f"max_lump at or below it.")
         return CoreThresholds(low, high, length)
+    min_split_mismatches = _whole_count("min-split", min_split_mismatches)
+    max_lump_mismatches = _whole_count("max-lump", max_lump_mismatches)
     low = (_default_count(CORE_DEFAULT_MIN_SPLIT, length) if min_split_mismatches is None
            else min_split_mismatches)
     high = (_default_count(CORE_DEFAULT_MAX_LUMP, length) if max_lump_mismatches is None
@@ -238,9 +249,8 @@ class MismatchThresholds:
 
     def __post_init__(self):
         for name in ("min_split", "max_lump", "close", "placement_margin", "fallback_cut"):
-            value = getattr(self, name)
-            if value is not None and (not isinstance(value, int) or value < 0):
-                raise ThresholdError(f"{name} must be a whole number of mismatches >= 0, got {value!r}")
+            # frozen: stored as Python ints whatever integer type was given
+            object.__setattr__(self, name, _whole_count(name, getattr(self, name)))
         if self.close is not None and self.legacy_close_fraction is not None:
             raise ThresholdError("Give close or legacy_close_fraction, not both")
 

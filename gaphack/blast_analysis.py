@@ -417,8 +417,9 @@ class BlastAnalyzer:
         if core_threshold_mode(min_split_mismatches, max_lump_mismatches, min_split, max_lump) == "fractions":
             fractions = resolve_core_thresholds(600, min_split=min_split, max_lump=max_lump)
             min_split, max_lump = fractions.min_split, fractions.max_lump
-        self.min_split_mismatches = min_split_mismatches
-        self.max_lump_mismatches = max_lump_mismatches
+        # Python ints whatever integer type was given: they are written to JSON
+        self.min_split_mismatches = None if min_split_mismatches is None else int(min_split_mismatches)
+        self.max_lump_mismatches = None if max_lump_mismatches is None else int(max_lump_mismatches)
         if not 1 <= target_percentile <= 100:
             raise ValueError("target_percentile must be between 1 and 100")
 
@@ -1044,6 +1045,16 @@ class BlastAnalyzer:
         )
 
 
+def _threshold_text(name: str, mismatches: Optional[int], distance: Optional[float]) -> str:
+    """One threshold of the diagnostics. A result that analyzed nothing may lack either form
+    (a single sequence whose length makes the counts given contradict each other)."""
+    if mismatches is not None and distance is not None:
+        return f"{name}: {mismatches} mismatches ({distance:.5f})"
+    if mismatches is not None:
+        return f"{name}: {mismatches} mismatches"
+    return f"{name}: {distance}"
+
+
 def format_text_output(result: BlastAnalysisResult) -> str:
     """Format analysis result as human-readable text."""
     lines = []
@@ -1106,12 +1117,8 @@ def format_text_output(result: BlastAnalysisResult) -> str:
     lines.append("Diagnostics")
     lines.append("-" * 40)
     lines.append(f"Method: {result.method}")
-    if result.min_split_mismatches is not None:
-        lines.append(f"min_split: {result.min_split_mismatches} mismatches ({result.min_split:.5f})")
-        lines.append(f"max_lump: {result.max_lump_mismatches} mismatches ({result.max_lump:.5f})")
-    else:
-        lines.append(f"min_split: {result.min_split}")
-        lines.append(f"max_lump: {result.max_lump}")
+    lines.append(_threshold_text("min_split", result.min_split_mismatches, result.min_split))
+    lines.append(_threshold_text("max_lump", result.max_lump_mismatches, result.max_lump))
     if result.target_percentile is not None:
         lines.append(f"target_percentile: {result.target_percentile}")
     lines.append(f"Normalization length: {result.normalization_length} bp")

@@ -25,7 +25,7 @@ from .analyze import (
     create_combined_histogram,
     format_analysis_report
 )
-from .utils import load_sequences_from_fasta, orient_sequences
+from .utils import load_sequences_from_fasta, orient_sequences, thread_count
 from .version import __version__
 
 
@@ -281,7 +281,7 @@ Examples:
     )
     parser.add_argument(
         '-t', '--threads',
-        type=int,
+        type=thread_count,
         help='Number of worker processes for the pairwise alignments '
              '(default: auto-detect, 0: single-process)'
     )
