@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Documentation
+- **README, "Thresholds by Family":** a sweep of the thresholds of `gaphack-refine`, target mode
+  and full mode on 85 family and order sets (188,750 ITS sequences), with settings chosen on
+  one half of each set and scored on the other. In all three the best single setting is the
+  0.8.0 default, and a setting chosen per order or per family does no better than the default
+  on the other half. The section has the per-family figures and the limits of the test.
+- The README said results were steady for "a max-lump of 12 or more". That was so on the 17
+  groups the defaults were chosen on; in the sweep a max-lump of 16 agreed less well with
+  names than 12 in every tool. The sentence now says so.
+
 ## [0.8.0] - 2026-11-29
 
 **Results change in every tool.** What to know before upgrading:

@@ -930,7 +930,7 @@ The new default comes from a sweep of both thresholds at the new homopolymer set
 
 - **Full mode** (local gap) was run on 17 groups of 161 to 438 ITS sequences, 4,795 in all, from Russulaceae, Polyporales, Mycenaceae and Cortinariaceae. Each group is a whole clade of a supertree of the same sequences, so every finer clade lies inside one group; fewer clades split is better. With `--min-split 0.005 --max-lump 0.02`, the thresholds of 0.7.x, the same groups split 224 clades with SPOA distances and 136 with pairwise ones.
 - **Target mode** was run on 480 simulated BLAST result pages: 240 query sequences from the same four families, each with its 50 or 100 nearest sequences. With 0.005 the F1 was unchanged but the clusters were tighter (recall fell by 0.04).
-- **The range that works is wide.** Results were steady for a min-split of 5 to 8 mismatches and a max-lump of 12 or more. Higher values start to merge distinct species: the two close *Russula* species in `tests/test_data/russula_kat_oly_191.fasta` merge at 9 mismatches (at 10 with SPOA distances).
+- **The range that works is wide.** Results were steady for a min-split of 5 to 8 mismatches. A max-lump of 12 or more made little difference on these groups; on the larger sweep described under [Thresholds by Family](#thresholds-by-family), 16 agreed less well with names than 12 in every tool. Higher values of min-split start to merge distinct species: the two close *Russula* species in `tests/test_data/russula_kat_oly_191.fasta` merge at 9 mismatches (at 10 with SPOA distances).
 - **Input order.** With SPOA distances the alignment depends on input order, and so do the results: three orders of the 17 groups split between 64 and 78 clades. With the default, three orders split 42, 44 and 41. On `tests/test_data/russula_diverse_500.fasta`, with the records sorted by identifier, agreement with the names in the headers (adjusted Rand index) is 0.943, 0.941 and 0.971 for the three columns.
 - **The thresholds were chosen on these same groups and pages**, so the table above is not a held-out check.
 
@@ -952,6 +952,65 @@ It repeats the gain over 0.7.2 only in part:
 Min-split must stay below max-lump: a run whose thresholds contradict each other stops before anything is aligned. The library classes do not stop; they log a warning when `min_split` is above `max_lump`.
 
 `--distance spoa --hp-normalize-min-length 1 --min-split 0.005` gives the alignment, distance measure and thresholds of 0.7.x; for `gaphack-blast` add `--target-percentile 100`.
+
+#### Thresholds by Family
+
+Would thresholds chosen for each family do better than one default for all? This was tested after the 0.8.0 release, on a larger corpus than the one the defaults were chosen on. For all three ways of clustering the answer is no: the defaults stand.
+
+**The data.** 188,750 ITS sequences in 85 sets: 72 families, and 13 sets that hold the remaining families of an order. Each set is split into two halves along a supertree of the same sequences, so that no species-level group of the tree is in both. 56,152 of the sequences carry a curated name, 12,343 names in all, provisional names included. Three more families were kept out of everything, for later checks.
+
+**The test.** A setting is chosen on one half of each set, by agreement with curated names (mean per-name F1), and scored on the other half. A setting within 0.005 of the best counts as tied, and the tie goes to the default. Four ways of choosing are compared: the default everywhere, one setting for the whole corpus, one per order, and one per set. The rules were written down before any run. The figures in brackets are 95% intervals.
+
+| | `gaphack-refine` | Target mode | Full mode |
+|---|---|---|---|
+| What was run | 20 settings on each of the 170 halves | 45 settings on 5,700 simulated BLAST pages | 10 settings on 96 groups of 150 to 300 sequences |
+| Agreement with names at the defaults | 0.9274 | 0.9333 | 0.9187 |
+| One setting for the whole corpus | the default (min-split 4, fallback cut 8, max-lump 12) | the default (6 and 12) | the default (6 and 12) |
+| One setting per order: change | -0.0007 (-0.0021 to +0.0007) | -0.0022 (-0.0057 to +0.0013) | -0.0009 (-0.0082 to +0.0051) |
+| One setting per set: change | -0.0020 (-0.0040 to 0.0000) | -0.0040 (-0.0079 to -0.0001) | -0.0024 (-0.0086 to +0.0039) |
+
+- **The best single setting is each tool's default.** The defaults were chosen on four families of an earlier corpus. Here they come out on top on the choosing halves of 85 sets.
+- **A setting chosen for a family does not carry over to that family's other half.** In `gaphack-refine`, 49 of the 85 sets preferred another setting than the default on the half they chose on. On the other half that choice was better in 12 and worse in 16. In target mode 54 preferred another, and it was better in 18 and worse in 25. What looks like a family's own optimum is mostly noise.
+- **Well-supported clades are split as often either way.** No way of choosing changed their number beyond its interval in `gaphack-refine` or in full mode. In target mode, choosing per order cut them on slightly fewer pages (20.1% against 21.7%).
+- **The checks agree, with one small exception.** The result is the same with the sequences left out that the reference handles badly (see the limits below). Counting published names only, one setting per order gains 0.003 in `gaphack-refine` (0.0005 to 0.0047) and nothing in the other two tools.
+
+**How much the thresholds matter.** Agreement with names over the whole corpus, at each min-split with the other settings at their defaults:
+
+| Min-split | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 10 |
+|---|---|---|---|---|---|---|---|---|
+| `gaphack-refine` (default 4) | 0.912 | 0.920 | 0.923 | 0.925 | 0.923 | 0.922 | 0.919 | |
+| Target mode (default 6) | 0.908 | 0.918 | 0.924 | 0.931 | 0.930 | 0.928 | 0.926 | 0.919 |
+| Full mode (default 6) | 0.865 | 0.890 | 0.907 | 0.913 | 0.923 | 0.923 | 0.919 | 0.905 |
+
+- **Full mode responds most.** At a min-split of 2 it also splits four times as many well-supported clades as at 8 (1,039 against 261 of 5,366).
+- **`gaphack-refine` responds least.** Its thresholds are bounds around a gap search and a merge step, which do most of the work.
+- **A max-lump of 16 is worse than 12 in every tool**: 0.913 against 0.923 in `gaphack-refine`, 0.923 against 0.930 in target mode, 0.900 against 0.923 in full mode.
+
+**Do families differ at all?** A little, at the ends of the range. Agreement with names in `gaphack-refine`, by min-split, for some of the families with the most names:
+
+| Family | Names | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| Cortinariaceae | 884 | 0.912 | 0.908 | 0.905 | 0.907 | 0.901 | 0.897 | 0.886 |
+| Russulaceae | 604 | 0.914 | 0.922 | 0.921 | 0.920 | 0.919 | 0.922 | 0.917 |
+| Inocybaceae | 420 | 0.921 | 0.930 | 0.933 | 0.936 | 0.940 | 0.941 | 0.939 |
+| Entolomataceae | 420 | 0.929 | 0.937 | 0.946 | 0.947 | 0.945 | 0.947 | 0.946 |
+| Amanitaceae | 269 | 0.895 | 0.908 | 0.916 | 0.916 | 0.919 | 0.922 | 0.915 |
+| Hymenogastraceae | 261 | 0.837 | 0.823 | 0.821 | 0.816 | 0.820 | 0.809 | 0.807 |
+| Boletaceae | 256 | 0.903 | 0.919 | 0.931 | 0.933 | 0.936 | 0.935 | 0.931 |
+| Mycenaceae | 190 | 0.889 | 0.904 | 0.913 | 0.915 | 0.917 | 0.909 | 0.912 |
+| Physalacriaceae | 69 | 0.794 | 0.801 | 0.760 | 0.762 | 0.765 | 0.743 | 0.743 |
+
+- **From 3 to 7 most families move by less than 0.01**, which is why choosing per family does not pay.
+- **Across the widest contrast, 7 against 2, three families do better with the smaller value** on both of their halves: Cortinariaceae, Hymenogastraceae and Physalacriaceae. Sixteen sets do better with the larger one, and sixteen show no difference.
+- **The preference follows the names, not the sequences.** Families that prefer a smaller min-split are those whose names follow a finer level of the reference tree (rank correlation 0.46) and are mostly published names, not provisional ones (0.51). Sequence length has nothing to do with it (-0.05).
+
+**Limits of this.**
+
+- **The reference tree and the names are both heuristics.** In every family some names cannot be recovered from the tree by any threshold: of the names with three or more sequences, a well-supported clade sets apart a median of 73% (43% to 86% across the larger sets).
+- **The reference puts some near-identical sequences in different components**: 0.7% of the sequences have one across the border between halves. Every comparison was repeated without them, with the same result.
+- **Full mode's test has few names per group.** It could not have seen a gain smaller than about 0.006.
+- **Two settings came out slightly ahead of the defaults and were not adopted:** a min-split of 5 with a larger fallback cut in `gaphack-refine`, and a min-split of 7 in full mode. Both are inside the tie margin and neither has been checked on the families kept out.
+- The scripts and the reference data are not part of this repository.
 
 #### Known Limitation: Low-Coverage "Bridge" Sequences
 

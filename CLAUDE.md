@@ -164,7 +164,7 @@ covers all of this. The README section "Default thresholds" has the evidence. Fo
   local gap: 127 supertree clades split by 0.7.2, 224 at hp=6 with 0.005, 75 with 0.01). Any
   change to alignment or scoring that moves distances needs the thresholds measured again.
 - **The working range is 5 to 8 mismatches of min_split**, with max_lump from 12 mismatches up
-  making little difference. 0.01 is 5 to 7 mismatches at median lengths of 500 to 800 bp. The
+  making little difference on those 17 groups (on the family sweep below, 16 was worse than 12). 0.01 is 5 to 7 mismatches at median lengths of 500 to 800 bp. The
   ceiling is real: on the kat/oly fixture the two species merge at min_split 9 mismatches with
   the default pairwise distances (10 with SPOA ones). Agreement with names (ARI) on large test groups keeps
   rising up to 10, so do not tune on ARI alone.
@@ -190,6 +190,16 @@ covers all of this. The README section "Default thresholds" has the evidence. Fo
   against 0.882 and 0.888, level. So "better agreement with names than 0.7.2" holds on the
   development groups only. A change made because of these two regions needs a region that is
   still unscored to confirm it.
+- **Family sweep (2026-11-30, release 0.8.0, 85 family and order sets, 188,750 sequences; README
+  "Thresholds by Family").** Settings chosen on one half of each set and scored on the other.
+  In gaphack-refine (20 settings), target mode (45) and full mode (10) the best single setting
+  on the choosing halves is the default, and choosing per order or per set gains nothing on the
+  other half (per set: -0.0020, -0.0040, -0.0024 in mean per-name F1). So no configuration
+  indexed by taxon. Full mode responds most to min-split (0.865 at 2, 0.923 at 6 and 7, 0.905
+  at 10); gaphack-refine least. Max-lump 16 is worse than 12 in every tool. Not adopted, inside
+  the tie margin and unchecked on held-out data: min-split 5 with a larger fallback cut in
+  gaphack-refine, min-split 7 in full mode. Three families were kept out of the sweep for
+  such a check.
 - **Input order still matters a little in `gaphack`.** The distances are independent of it,
   but `core.py` breaks ties between equally good merges by position, and lattice distances tie
   often: three input orders gave 42, 44 and 41 clades split, with 4 or 5 of 20 inputs ending
