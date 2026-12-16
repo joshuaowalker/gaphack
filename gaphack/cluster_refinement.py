@@ -640,7 +640,8 @@ class RefinementConfig:
     # What the defaults were before 0.8.0, and what previous_algorithm() returns
     PREVIOUS_ALGORITHM = dict(max_full_gaphack_size=300, search_method="blast", distance_method="spoa",
                               accept="all", split_pass=False, placement=False, fallback_cut=False,
-                              fallback_merge=False, split_max_size=None, max_iterations=10)
+                              fallback_merge=False, split_max_size=None, max_iterations=10,
+                              presumed_width=False)
 
     @classmethod
     def previous_algorithm(cls, **settings) -> "RefinementConfig":
@@ -668,7 +669,8 @@ class RefinementConfig:
                  fallback_cut: bool = True,
                  split_max_size: Optional[int] = 300,
                  fallback_merge: Optional[bool] = None,
-                 num_threads: Optional[int] = None):
+                 num_threads: Optional[int] = None,
+                 presumed_width: bool = True):
         """Initialize refinement configuration.
 
         Args:
@@ -705,6 +707,12 @@ class RefinementConfig:
             num_threads: Worker processes for the pairwise alignments, and threads for the
                 searches (default: every core). 0 aligns in this process and searches on one
                 thread. Results do not depend on it.
+            presumed_width: Take no cluster as narrower than the thresholds' presumed width
+                (default on, since 0.8.1; its value is MismatchThresholds.presumed_width): a
+                singleton is placed only if no barcode gap separates it from its nearest
+                cluster, the split pass tests a lone record like any other part, and the merge
+                of clusters without a gap floors their widths. Not applied with fractional
+                thresholds. False: the rules of 0.8.0.
         """
         if fallback_merge and not fallback_cut:
             raise ValueError("fallback_merge needs fallback_cut")
@@ -713,6 +721,7 @@ class RefinementConfig:
         if num_threads is not None and num_threads < 0:
             raise ValueError(f"num_threads must be 0 or more, got {num_threads}")
         self.num_threads = num_threads
+        self.presumed_width = presumed_width
         if split_max_size is not None and split_max_size < 1:
             raise ValueError(f"split_max_size must be at least 1, got {split_max_size}")
         self.split_max_size = split_max_size
@@ -991,7 +1000,9 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
             if merge_gap is not None:
                 from .refine_nogap import merge_without_gap
                 cut = [list(cluster) for cluster in final_clusters] + [[index] for index in singletons]
-                merged = merge_without_gap(cut, distance_matrix, max_lump, merge_gap, target_percentile)
+                floor = thresholds.scope_presumed_width(msa_provider.normalization_length)
+                merged = merge_without_gap(cut, distance_matrix, max_lump, merge_gap, target_percentile,
+                                           width_floor=floor or 0.0)
                 fallback_merges = len(cut) - len(merged)
                 final_clusters = [part for part in merged if len(part) > 1]
                 singletons = [part[0] for part in merged if len(part) == 1]
@@ -1952,7 +1963,8 @@ def refine_clusters(
                   else int(np.median([len(s) for s in by_header.values()])))
         with_fallback = config.fallback_cut and gap_method == 'global'
         resolved = thresholds.for_length(length, with_fallback=with_fallback,
-                                         with_merge=with_fallback and config.fallback_merge)
+                                         with_merge=with_fallback and config.fallback_merge,
+                                         with_presumed_width=config.presumed_width)
         if resolved.scaled_defaults:
             logger.warning(f"Median length {length} bp is outside the full-ITS range the default "
                            f"thresholds are set for, so they were scaled with length. Set the "
@@ -1961,7 +1973,8 @@ def refine_clusters(
                     f"min_split {resolved.min_split}, max_lump {resolved.max_lump}, "
                     f"close {resolved.close}, placement margin {resolved.placement_margin}, "
                     f"fallback cut {'off' if resolved.fallback_cut is None else resolved.fallback_cut}"
-                    f"{', then merging without a gap' if resolved.fallback_merge else ''}")
+                    f"{', then merging without a gap' if resolved.fallback_merge else ''}, presumed width "
+                    f"{'off' if resolved.presumed_width is None else f'{resolved.presumed_width:g}'}")
         min_split, max_lump = resolved.min_split_cutoff, resolved.max_lump_cutoff
         close_threshold = resolved.close_cutoff
         placement_margin, gap_cap = resolved.placement_margin_cutoff, resolved.gap_cap
@@ -2031,6 +2044,8 @@ def refine_clusters(
         if resolved is not None:
             tracking_info.summary_stats["thresholds"] = resolved.as_dict()
 
+        # The presumed width as a distance (None: not used)
+        width_floor = resolved.presumed_width_cutoff if resolved is not None else None
         if config.split_pass or config.placement:
             from .refine_final import gap_checked_split, place_singletons
             final_stats: Dict[str, object] = {"clusters_refined": len(final_clusters)}
@@ -2039,11 +2054,12 @@ def refine_clusters(
                     final_clusters, store, store_min_split, max_lump, target_percentile, tie_break_epsilon,
                     cluster_id_generator,
                     max_size=(config.split_max_size if config.split_max_size is not None
-                              else config.max_full_gaphack_size))
+                              else config.max_full_gaphack_size),
+                    width_floor=width_floor)
                 logger.info(f"Split pass: {final_stats['split_pass']}")
             if config.placement:
                 final_clusters, final_stats["singletons_placed"] = place_singletons(
-                    final_clusters, store, max_lump, margin=placement_margin)
+                    final_clusters, store, max_lump, margin=placement_margin, width_floor=width_floor)
                 logger.info(f"Placed {final_stats['singletons_placed']} singletons")
             tracking_info.clusters_after = final_clusters
             tracking_info.summary_stats.update({
@@ -2060,7 +2076,8 @@ def refine_clusters(
             pieces = cluster_pieces(final_clusters, store, resolved.fallback_cutoff, target_percentile,
                                     tie_break_epsilon)
             tracking_info.cluster_pieces = pieces
-            tracking_info.cluster_table = describe_clusters(final_clusters, store, target_percentile, pieces)
+            tracking_info.cluster_table = describe_clusters(final_clusters, store, target_percentile, pieces,
+                                                            width_floor=width_floor or 0.0)
             divided = [cid for cid, parts in pieces.items() if len(parts) > 1]
             tracking_info.summary_stats["pieces"] = {
                 "cut_mismatches": resolved.fallback_cut,

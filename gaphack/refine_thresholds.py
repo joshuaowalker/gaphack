@@ -82,11 +82,33 @@ class CoreThresholds:
             return self.min_split, self.max_lump
         return self.min_split_mismatches / self.length, self.max_lump_mismatches / self.length
 
+    def presumed_width_mismatches(self, given: Optional[float] = None) -> float:
+        """The width presumed for a query cluster too tight to show its own (target mode), in
+        mismatches at the median length: ``given``, or half of min-split."""
+        if given is not None:
+            return check_presumed_width(given)
+        if self.in_mismatches:
+            return self.min_split_mismatches / 2
+        return self.min_split / 2 * self.length
+
+    def presumed_width(self, given: Optional[float] = None) -> float:
+        """The same as a distance, for TargetModeClustering."""
+        if given is None and not self.in_mismatches:
+            return self.min_split / 2
+        return self.presumed_width_mismatches(given) / self.length
+
     def describe(self) -> str:
         if not self.in_mismatches:
             return f"min-split {self.min_split:g}, max-lump {self.max_lump:g} (fractions of the median length)"
         return (f"min-split {self.min_split_mismatches} mismatches, max-lump {self.max_lump_mismatches} "
                 f"mismatches, at a median length of {self.length} bp")
+
+
+def check_presumed_width(value) -> float:
+    """A presumed width in mismatches: a finite number >= 0 (it need not be whole)."""
+    if isinstance(value, bool) or not isinstance(value, numbers.Real) or not 0 <= value < float("inf"):
+        raise ThresholdError(f"The presumed width must be a number of mismatches >= 0, got {value!r}")
+    return float(value)
 
 
 def _whole_count(name: str, value) -> Optional[int]:
@@ -174,6 +196,10 @@ class ResolvedThresholds:
     fallback_cut: Optional[int] = None
     # After that cut, merge the scope's clusters that no barcode gap separates
     fallback_merge: bool = False
+    # No cluster is taken as narrower than this many mismatches (it need not be whole): a
+    # singleton is placed only if no barcode gap separates it from its nearest cluster, and the
+    # split pass tests lone records like other parts. None keeps the rules of 0.8.0
+    presumed_width: Optional[float] = None
 
     @property
     def min_split_cutoff(self) -> float:
@@ -217,6 +243,15 @@ class ResolvedThresholds:
         """The fallback cut at the whole-set length, for cutting a finished cluster into pieces."""
         return self.scope_fallback_cutoff(self.length)
 
+    @property
+    def presumed_width_cutoff(self) -> Optional[float]:
+        """The presumed width at the whole-set length (None: not used)."""
+        return self.scope_presumed_width(self.length)
+
+    def scope_presumed_width(self, length: int) -> Optional[float]:
+        """The presumed width for distances normalized by ``length`` (None: not used)."""
+        return None if self.presumed_width is None else self.presumed_width / length
+
     def scope_merge_gap(self, length: int) -> Optional[float]:
         """After the fallback cut, two clusters with a barcode gap below this are merged
         (None: no merging). Compared with < on a difference of distances, so it sits just below
@@ -228,7 +263,8 @@ class ResolvedThresholds:
                 "max_lump_mismatches": self.max_lump, "close_mismatches": self.close,
                 "placement_margin_mismatches": self.placement_margin,
                 "fallback_cut_mismatches": self.fallback_cut,
-                "fallback_merge": self.fallback_merge}
+                "fallback_merge": self.fallback_merge,
+                "presumed_width_mismatches": self.presumed_width}
 
 
 @dataclass(frozen=True)
@@ -238,7 +274,8 @@ class MismatchThresholds:
     ``close`` defaults to ``max_lump``. ``legacy_close_fraction`` carries the deprecated
     ``--close-threshold``: it is rounded to mismatches and never falls below ``max_lump``.
     ``fallback_cut`` must lie from ``min_split`` to ``max_lump``; its default is moved into
-    that range if other counts are set around it.
+    that range if other counts are set around it. ``presumed_width`` (mismatches, need not be
+    whole) defaults to ``min_split`` less half a mismatch.
     """
     min_split: Optional[int] = None
     max_lump: Optional[int] = None
@@ -246,20 +283,24 @@ class MismatchThresholds:
     placement_margin: Optional[int] = None
     legacy_close_fraction: Optional[float] = None
     fallback_cut: Optional[int] = None
+    presumed_width: Optional[float] = None
 
     def __post_init__(self):
         for name in ("min_split", "max_lump", "close", "placement_margin", "fallback_cut"):
             # frozen: stored as Python ints whatever integer type was given
             object.__setattr__(self, name, _whole_count(name, getattr(self, name)))
+        if self.presumed_width is not None:
+            object.__setattr__(self, "presumed_width", check_presumed_width(self.presumed_width))
         if self.close is not None and self.legacy_close_fraction is not None:
             raise ThresholdError("Give close or legacy_close_fraction, not both")
 
     def for_length(self, length: int, with_fallback: bool = True,
-                   with_merge: bool = False) -> ResolvedThresholds:
+                   with_merge: bool = False, with_presumed_width: bool = True) -> ResolvedThresholds:
         """The counts for a data set with this median length.
 
         ``with_fallback=False`` leaves the fallback cut out (``fallback_cut`` is None).
         ``with_merge`` turns on the merge that follows the fallback cut; it needs the cut.
+        ``with_presumed_width=False`` leaves the presumed width out (the rules of 0.8.0).
         """
         if with_merge and not with_fallback:
             raise ValueError("The merge of clusters without a barcode gap follows the fallback cut: "
@@ -288,9 +329,15 @@ class MismatchThresholds:
                 raise ThresholdError(f"fallback_cut ({fallback_cut} mismatches) must lie from min_split "
                                  f"({min_split}) to max_lump ({max_lump}) at median length {length}")
 
+        presumed_width = None
+        if with_presumed_width:
+            presumed_width = (max(min_split - 0.5, 0.0) if self.presumed_width is None
+                              else self.presumed_width)
+
         uses_default = (None in (self.min_split, self.max_lump, self.placement_margin)
                         or (with_fallback and self.fallback_cut is None))
         in_range = FULL_ITS_LENGTHS[0] <= length <= FULL_ITS_LENGTHS[1]
         return ResolvedThresholds(length, min_split, max_lump, close, margin,
                                   scaled_defaults=uses_default and not in_range,
-                                  fallback_cut=fallback_cut, fallback_merge=with_merge)
+                                  fallback_cut=fallback_cut, fallback_merge=with_merge,
+                                  presumed_width=presumed_width)

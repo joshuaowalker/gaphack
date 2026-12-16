@@ -136,6 +136,16 @@ Output fields:
         help='Sequences more than this many mismatches from the cluster of the query never join it (default: 12 on full ITS)'
     )
     parser.add_argument(
+        '--presumed-width-mismatches',
+        type=float,
+        default=None,
+        metavar='W',
+        help='The width presumed for a query cluster too tight to show its own: a query alone, or '
+             'identical or near-identical records. No query cluster is taken as narrower, so one '
+             'record and a few close records are treated alike (default: half of min-split, 3 on '
+             'full ITS; need not be whole). Identical sequences are always counted once'
+    )
+    parser.add_argument(
         '--min-split',
         type=float,
         default=None,
@@ -214,6 +224,14 @@ Output fields:
     # Setup logging
     setup_logging(args.verbose, args.quiet)
 
+    if args.presumed_width_mismatches is not None:
+        from .refine_thresholds import ThresholdError, check_presumed_width
+        try:
+            check_presumed_width(args.presumed_width_mismatches)
+        except ThresholdError as e:
+            logging.error(f"Error: --presumed-width-mismatches: {e}")
+            sys.exit(1)
+
     # --distance spoa aligns nothing without SPOA. The analysis would still hand back a result,
     # the query alone in its cluster with the reason only among its warnings, and the command
     # would exit 0. A missing program must not look like an answer
@@ -272,6 +290,7 @@ Output fields:
             max_lump=args.max_lump,
             min_split_mismatches=args.min_split_mismatches,
             max_lump_mismatches=args.max_lump_mismatches,
+            presumed_width_mismatches=args.presumed_width_mismatches,
             target_percentile=args.target_percentile,
             show_progress=not args.quiet,
             find_nearest_cluster=args.nearest_cluster,

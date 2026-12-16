@@ -285,11 +285,12 @@ class TestTargetModeClustering:
         for i in range(1, len(sizes)):
             assert sizes[i] == sizes[i-1] + 1
 
-def _reference_choice(seed, gap_history, min_split):
+def _reference_choice(seed, gap_history, min_split, initial_gap=None):
     """Reference rule, computed from the history alone: the widest-gap configuration (ties to
     the larger) among those not followed directly by a merge within min_split. The seed alone
-    is configuration 0, with an undefined gap when it is one sequence."""
-    gaps = [None] + [step['gap_size'] for step in gap_history]
+    is configuration 0, with ``initial_gap`` (undefined for one sequence without a presumed
+    width)."""
+    gaps = [initial_gap] + [step['gap_size'] for step in gap_history]
     last = len(gap_history)
     candidates = [k for k in range(last + 1)
                   if k == last or gap_history[k]['merge_distance'] > min_split]
@@ -331,8 +332,9 @@ class TestMandatoryMerges:
             [0.005, 0.005, 0.0,   0.008],
             [0.008, 0.008, 0.008, 0.0],
         ])
+        # Without a presumed width: with one, the first configuration is as wide as the second
         clustering = TargetModeClustering(min_split=0.005, max_lump=0.006,
-                                          target_percentile=100, show_progress=False)
+                                          target_percentile=100, show_progress=False, presumed_width=None)
         cluster, remaining, metrics = clustering.cluster(
             PrecomputedDistanceProvider(distance_matrix), [0], self._sequences(4))
 
@@ -394,7 +396,8 @@ class TestMandatoryMerges:
         else:
             assert not late_mandatory
 
-    def test_random_matrices_match_reference_rule(self):
+    @pytest.mark.parametrize("presumed_width", [None, "half"])
+    def test_random_matrices_match_reference_rule(self, presumed_width):
         """On random clustered data (percentile linkage, so merges within min_split can
         follow wider ones), the result is the reference rule's, and no sequence within
         min_split of the result is left outside it."""
@@ -408,16 +411,20 @@ class TestMandatoryMerges:
             distance_matrix = np.sqrt(((points[:, None, :] - points[None, :, :]) ** 2).sum(-1))
             percentile = int(rng.choice([90, 95, 100]))
             clustering = TargetModeClustering(min_split=min_split, max_lump=max_lump,
-                                              target_percentile=percentile, show_progress=False)
+                                              target_percentile=percentile, show_progress=False,
+                                              presumed_width=presumed_width)
             cluster, _, metrics = clustering.cluster(
                 PrecomputedDistanceProvider(distance_matrix), [0], self._sequences(n))
             history = metrics['gap_history']
+            # The query alone: its low percentile distance to the rest less the presumed width
+            initial = (None if presumed_width is None else
+                       float(np.percentile(distance_matrix[0, 1:], 100 - percentile)) - min_split / 2)
 
-            assert set(cluster) == _reference_choice([0], history, min_split)
+            assert set(cluster) == _reference_choice([0], history, min_split, initial)
             assert _nothing_within_min_split_outside(distance_matrix, set(cluster), percentile, min_split)
 
             # Gap-only choice (the pre-0.7.2 rule), to confirm the data exercises the rule
-            gaps = [ranked_gap(None)] + [ranked_gap(step['gap_size']) for step in history]
+            gaps = [ranked_gap(initial)] + [ranked_gap(step['gap_size']) for step in history]
             best = max(range(len(gaps)), key=lambda i: (gaps[i], i))
             gap_only = {0} | {step['merged_sequence'] for step in history[:best]}
             if gap_only != set(cluster):
@@ -427,9 +434,10 @@ class TestMandatoryMerges:
 
 
 class TestUndefinedGap:
-    """A configuration with no pairs on one side (the query alone, or every sequence taken in)
-    has no gap: it is reported as None. It still competes as 0, as in 0.8.0, until the choice
-    on pages without a barcode gap is settled."""
+    """A configuration with no pairs on one side has no gap: it is reported as None, and competes
+    as 0. Every sequence taken in has no pairs between; the query alone has none within, but
+    since 0.8.1 it is presumed as wide as half of min_split (TestPresumedWidth), so its gap is
+    undefined only without a presumed width (presumed_width=None, the rule of 0.8.0)."""
 
     @staticmethod
     def _line(positions, length=600.0):
@@ -437,35 +445,46 @@ class TestUndefinedGap:
         return np.abs(x[:, None] - x[None, :]) / length
 
     @staticmethod
-    def _cluster(matrix, percentile=95):
+    def _cluster(matrix, percentile=95, presumed_width="half"):
         clustering = TargetModeClustering(min_split=(6 + 1e-6) / 600, max_lump=(12 + 1e-6) / 600,
-                                          target_percentile=percentile, show_progress=False)
+                                          target_percentile=percentile, show_progress=False,
+                                          presumed_width=presumed_width)
         return clustering.cluster(PrecomputedDistanceProvider(matrix), [0])
 
     @pytest.mark.parametrize("percentile", [95, 100])
-    def test_everything_taken_in(self, percentile):
-        # A smear within max-lump of the query: every gap is negative until nothing is left
-        cluster, remaining, metrics = self._cluster(self._line([0, 7, 8, 9, 10, 11]), percentile)
+    @pytest.mark.parametrize("presumed_width", ["half", None])
+    def test_everything_taken_in(self, percentile, presumed_width):
+        # Every sequence within min-split of the cluster: each merge is mandatory, and the last
+        # configuration, with nothing left outside, is the only candidate
+        cluster, remaining, metrics = self._cluster(self._line([0, 2, 3, 4, 5, 6]), percentile, presumed_width)
         assert sorted(cluster) == list(range(6)) and remaining == []
         assert metrics['best_config']['gap_size'] is None
         last = metrics['gap_history'][-1]
         assert last['gap_size'] is None and last['gap_exists'] is False
-        assert all(step['gap_size'] < 0 for step in metrics['gap_history'][:-1])
         assert all(v['gap_size'] is None and v['intra_upper'] is None and v['inter_lower'] is None
                    for v in metrics['best_config']['gap_metrics'].values())
 
     @pytest.mark.parametrize("percentile", [95, 100])
-    def test_query_alone(self, percentile):
-        # The same smear continuing past max-lump: the query alone still wins over the
-        # negative gaps, and its gap is undefined
-        cluster, _, metrics = self._cluster(self._line([0] + list(range(7, 31))), percentile)
+    def test_everything_taken_in_without_a_gap_anywhere(self, percentile):
+        # A smear within max-lump of a query with no presumed width: every gap is negative until
+        # nothing is left, and the undefined gap of the last configuration wins
+        cluster, remaining, metrics = self._cluster(self._line([0, 7, 8, 9, 10, 11]), percentile, None)
+        assert sorted(cluster) == list(range(6)) and remaining == []
+        assert metrics['best_config']['gap_size'] is None
+        assert all(step['gap_size'] < 0 for step in metrics['gap_history'][:-1])
+
+    @pytest.mark.parametrize("percentile", [95, 100])
+    def test_query_alone_without_a_presumed_width(self, percentile):
+        # The same smear continuing past max-lump: the query alone wins over the negative
+        # gaps, and its gap is undefined
+        cluster, _, metrics = self._cluster(self._line([0] + list(range(7, 31))), percentile, None)
         assert cluster == [0]
         assert metrics['best_config']['gap_size'] is None
         assert all(step['gap_size'] is not None and step['gap_size'] < 0
                    for step in metrics['gap_history'])
 
     def test_a_measured_gap_is_a_number(self):
-        cluster, _, metrics = self._cluster(self._line([0, 2, 30]), percentile=100)
+        cluster, _, metrics = self._cluster(self._line([0, 2, 30]), percentile=100, presumed_width=None)
         assert sorted(cluster) == [0, 1]
         assert metrics['best_config']['gap_size'] == pytest.approx((28 - 2) / 600)
 
@@ -474,7 +493,88 @@ class TestUndefinedGap:
 
     def test_metrics_export_writes_null(self, tmp_path):
         import json
-        _, _, metrics = self._cluster(self._line([0, 7, 8, 9, 10, 11]))
+        _, _, metrics = self._cluster(self._line([0, 2, 3, 4, 5, 6]))
         text = json.dumps(metrics)
         assert "NaN" not in text
         assert json.loads(text)['best_config']['gap_size'] is None
+
+
+class TestPresumedWidth:
+    """No query cluster is taken as narrower than the presumed width (default half of
+    min_split), and identical sequences count once: one record, two identical records and two
+    records closer than the width are treated alike."""
+
+    L = 600.0
+    MIN_SPLIT, MAX_LUMP = (6 + 1e-6) / 600, (12 + 1e-6) / 600
+
+    def _cluster(self, positions, sequences=None, percentile=95, **settings):
+        x = np.array(positions, dtype=float)
+        matrix = np.abs(x[:, None] - x[None, :]) / self.L
+        clustering = TargetModeClustering(min_split=self.MIN_SPLIT, max_lump=self.MAX_LUMP,
+                                          target_percentile=percentile, show_progress=False, **settings)
+        return clustering.cluster(PrecomputedDistanceProvider(matrix), [0], sequences)
+
+    def test_default_is_half_of_min_split(self):
+        assert TargetModeClustering(min_split=0.01).presumed_width == pytest.approx(0.005)
+        assert TargetModeClustering(presumed_width=None).presumed_width is None
+        assert TargetModeClustering(presumed_width=0).presumed_width == 0.0
+        for bad in (-0.001, "wide", float("inf")):
+            with pytest.raises(ValueError):
+                TargetModeClustering(presumed_width=bad)
+
+    def test_a_query_alone_has_a_gap(self):
+        # A smear 7 to 30 mismatches from the query, continuing past max-lump. The query alone
+        # is taken as 3 mismatches wide: its gap is the P5 distance to the rest (8.15) less 3
+        cluster, _, metrics = self._cluster([0] + list(range(7, 31)))
+        assert cluster == [0]
+        assert metrics['best_config']['gap_size'] == pytest.approx((8.15 - 3) / self.L, abs=1e-9)
+
+    @pytest.mark.parametrize("percentile", [95, 100])
+    def test_one_record_and_two_identical_records_agree(self, percentile):
+        # A query 9 mismatches from a tight group of four, and nothing else within reach
+        positions = [0, 9, 9.5, 10, 10.5]
+        names = ["Q", "A", "B", "C", "D"]
+        alone, _, _ = self._cluster(positions, names, percentile)
+        copy, _, metrics = self._cluster([0, 0] + positions[1:], ["Q", "q"] + names[1:], percentile)
+        assert sorted(alone) == [0]
+        assert sorted(copy) == [0, 1]                   # the copy goes where the query goes
+        assert metrics['distinct_sequences'] == 5
+        # Without counting identical sequences once, the copy doubles the query's weight
+        unweighted, _, _ = self._cluster([0, 0] + positions[1:], ["Q", "q"] + names[1:], percentile,
+                                         count_identical_once=False)
+        assert sorted(unweighted) == [0, 1]
+
+    def test_two_records_closer_than_the_width_agree_with_one(self):
+        positions = [0, 9, 9.5, 10, 10.5]
+        names = ["Q", "A", "B", "C", "D"]
+        alone, _, a = self._cluster(positions, names)
+        pair, _, b = self._cluster([0, 1] + positions[1:], ["Q", "R"] + names[1:])
+        assert sorted(alone) == [0] and sorted(pair) == [0, 1]
+        # Both are taken as 3 mismatches wide; the pair's P5 distance to the group is a little
+        # smaller, so its gap is too
+        assert a['best_config']['gap_size'] == pytest.approx((9 + 0.15 * 0.5 - 3) / self.L, abs=1e-9)
+        assert b['best_config']['gap_size'] == pytest.approx((8 + 0.35 * 0.5 - 3) / self.L, abs=1e-9)
+
+    def test_without_a_presumed_width_one_record_lumps_where_two_split(self):
+        """The perverse case the width removes: with the rule of 0.8.0 a query alone cannot win
+        on gap, so it joins the group, while a query with an identical second record splits."""
+        positions = [0, 9, 9.5, 10, 10.5]
+        names = ["Q", "A", "B", "C", "D"]
+        alone, _, _ = self._cluster(positions, names, presumed_width=None, count_identical_once=False)
+        pair, _, _ = self._cluster([0, 0] + positions[1:], ["Q", "Q"] + names[1:], presumed_width=None,
+                                   count_identical_once=False)
+        assert sorted(alone) == [0, 1, 2, 3, 4] and sorted(pair) == [0, 1]
+        alone, _, _ = self._cluster(positions, names)
+        pair, _, _ = self._cluster([0, 0] + positions[1:], ["Q", "Q"] + names[1:])
+        assert sorted(alone) == [0] and sorted(pair) == [0, 1]
+
+    def test_history_counts_sequences(self):
+        # Identical sequences are clustered as one; the history gives each step's whole group
+        positions = [0, 0, 1, 1, 1, 40]
+        names = ["Q", "Q", "A", "A", "a", "Z"]
+        cluster, remaining, metrics = self._cluster(positions, names)
+        assert sorted(cluster) == [0, 1, 2, 3, 4] and remaining == [5]
+        step = metrics['gap_history'][0]
+        assert step['merged_sequence'] == 2 and step['merged_group'] == [2, 3, 4]
+        assert step['target_cluster_size'] == 5 and step['remaining_count'] == 1
+        assert sorted(metrics['best_config']['target_cluster']) == [0, 1, 2, 3, 4]

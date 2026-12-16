@@ -146,33 +146,45 @@ candidate merges by smaller merge distance. Defaults to "auto" =
 (per scope in refinement) — validated 2026-08-21: fixes kat/oly (ARI
 0.750→0.867, label-pure), byte-identical partitions on every other labeled set.
 
-### Single Sequences and Record Count (Fix Pending)
+### Single Sequences and Record Count (Presumed Width Since 0.8.1)
 Found 2026-12-15 on the BLAST-page case described under "gaphack-blast: Report Every Viable Gap"
-(Future Work). A single sequence has no pairs inside, so its width is undefined, and each tool fills
-that hole with its own convention. Two identical records have a measured width of 0 and escape every
-convention. So a result can change with whether a specimen appears as one record or as two.
-- **Target mode** (gaphack-blast, `gaphack --target`): a lone query's gap is undefined and competes
-  as 0 (see "Undefined Gaps"), and `cluster` breaks ties toward the larger cluster, so the query alone
-  can never win on gap. On the case with its far group removed (P100, max-lump 20): one record lumps (42), two
-  identical records split (2). On the 5,700 harness pages this convention decided only 2 pages.
-- **Percentile weighting, the larger effect** (target mode at P95): an identical copy of the query
-  doubles its weight in the P95 linkage and in the gap's percentiles. It changes the query cluster on
-  5-6% of pages, mostly making it smaller. At P100 no page changes once a lone query has a width.
-- **gaphack-refine**: the scope objective counts only pairs within clusters, so shedding a lone
-  sequence costs it nothing. `place_singletons` (`refine_final.py`) then returns clusters of exactly
-  one record to their nearest cluster by distance alone (median within max-lump, runner-up at least
-  the placement margin farther), and `consolidate_parts` in the split pass returns lone records to
-  the nearest part without a test. A two-record cluster goes through neither. On the case, one record
-  lumps at max-lump 20 (and at 12 with 0.7.x-style distances) where two records split.
-- **Tried and not adopted: a presumed width** (no cluster taken as tighter than half of min-split, or
-  min-split less half a mismatch). In target mode names stayed level (the larger width lumps a little
-  more), but copies still changed 5-6% of pages at P95. In gaphack-refine, with singleton placement and
-  the split pass made gap-tested at that width, one record and two records agree, but 1,200-1,600 more
-  sequences per half stay singletons and per-name F1 falls by 0.001 to 0.004.
-- **Not yet tried**: count identical sequences once, both in target mode's percentiles and in deciding
-  what is a singleton (this would not cover near-identical records). In gaphack-refine, settle the
-  question toward lumping rather than splitting: send any cluster too tight to show its own width
-  (identical or near-identical records) through singleton placement, so two records behave like one.
+(Future Work). A single sequence has no pairs inside, so its width is undefined, and each tool filled
+that hole with its own convention, which two identical records escaped: a result could change with
+whether a specimen appears as one record or two (target mode at P100 with the case's far group
+removed: one record lumped, two split; gaphack-refine placed a singleton by distance alone, while a
+pair went through neither placement nor the split pass's consolidation). The maintainer's position:
+sampling always has some influence, but 1-vs-2 is perverse because the singleton is often the
+interesting case; assume sequences are not artifacts, and let a singleton form a cluster of its own.
+
+**The rule: a width floor, not a singleton rule.** No cluster is taken as narrower than the presumed
+width, and a lone sequence is exactly that wide, as if a second record lay that far away; one record,
+identical records and records closer than the width then behave alike. Target mode also counts
+identical sequences (case ignored) once, because an identical copy doubled the query's weight in the
+P95 linkage and gap (that changed 5-7% of pages, more than the width convention did).
+- **Target mode** (`TargetModeClustering(presumed_width="half", count_identical_once=True)`,
+  `_cluster_distinct`, the floor in `_calculate_target_gap_metrics`): half of min-split, 3 mismatches
+  at the core defaults. `CoreThresholds.presumed_width()` gives it from the counts; gaphack-blast and
+  `gaphack --target` take `--presumed-width-mismatches`. `presumed_width=None` is the rule of 0.8.0.
+- **gaphack-refine** (`MismatchThresholds.presumed_width`, default min-split less half a mismatch,
+  3.5; `RefinementConfig(presumed_width=False)` and `previous_algorithm()` turn it off): singleton
+  placement also needs no barcode gap of a mismatch (`MERGE_MIN_GAP`) between the singleton and its
+  nearest cluster, the split pass tests lone records like any other part (`consolidate_parts` with a
+  floor), and `merge_without_gap` and `describe_clusters` floor every width (so `cluster_summary.tsv`
+  reports a singleton as 3.5 wide).
+- **Evidence** (2026-12-16, fidelity harness, outside this repository): a named
+  sequence's nearest same-name sequence is 0 or 1 mismatch away for 80% (90th percentile 2-3); a
+  random same-name pair has median 2. Harness tips are all distinct strings, so counting identical
+  sequences once is measurable there only through synthetic copies. Target mode, query's name
+  removed from its page: lumping beyond min-split 5.9% / 3.2% (halves) -> 3.5% / 1.1% at width 3,
+  the level of a real second record; widths 0-3 nearly alike, 5.5 worse. gaphack-refine: single-sequence
+  names lumped 20.7% / 19.8% -> 16.2% / 14.4% at 3.5, per-name F1 -0.0024 / -0.0013 (0-2 mismatches:
+  the same protection, -0.0042). The library reproduces the experiment exactly: refine partitions
+  identical on all 170 halves; target mode identical on every page once the experiment's fixed 3
+  mismatches is replaced by the library's half of min-split, which scales below 500 bp.
+- **Not done: full mode.** Singletons enter its local gap with width 0 and its global gap not at all
+  (no pairs), so a floor means different things there; measure before adding it, and keep it
+  consistent with target mode. Also open: near-identical records that are not identical strings still
+  add weight to target mode's percentiles (the floor covers their width, not their weight).
 
 ### Target Mode: Which Configurations Are Candidates (Fixed in 0.8.1)
 Sequences within min_split always belong together, so target mode must not choose a configuration
@@ -193,14 +205,17 @@ A gap needs pairs on both sides. The query alone has none within; a configuratio
 sequence has none between. Target mode used to give both a gap of 0, which reads as "the clusters
 touch" (a real value: on whole-mismatch distances a measured gap of exactly 0 is common).
 - **Since 0.8.1 target mode reports `None`** (`target_clustering.UNDEFINED_GAP`, in `gap_history`,
-  `best_config` and its `gap_metrics`), and gaphack-blast reports no gap for a query alone (it used
-  the query's 100% identity to itself as the cluster's lowest, so a lone query always "had a gap").
+  `best_config` and its `gap_metrics`). gaphack-blast's own gaps (`gap_size_percent`, the
+  nearest-cluster gaps) take the lowest identity within the query cluster as at most 100% less the
+  presumed width, a query alone exactly that (`_identity_ceiling`); before, a query alone used its
+  100% identity to itself, and its nearest-cluster gaps were null.
   Use `None`, never NaN: `json.dump` writes NaN as a bare `NaN`, which is not JSON, and NaN
   comparisons are silently false where `None` fails loudly.
-- **The choice is unchanged** (`ranked_gap`: an undefined gap competes as 0). On pages where no
-  candidate has a positive gap, that means: everything if growth takes in every sequence (tie to the
-  larger), otherwise the least negative gap, in effect a cut near min_split; the query alone only
-  when nothing is within min_split of it. Pages without a positive gap are common on the harness
+- **The choice is unchanged** (`ranked_gap`: an undefined gap competes as 0). Since the presumed width
+  (see "Single Sequences") a lone query has a gap; only everything taken in is undefined in target
+  mode. On pages where no candidate has a positive gap, the choice is everything if growth takes in
+  every sequence (tie to the larger), otherwise the least negative gap, in effect a cut near
+  min_split. (Measured below before the presumed width, when the query alone also competed as 0.) Pages without a positive gap are common on the harness
   (22-24% at P95, 43-47% at P100), but a merge within min_split happens on 99% of pages, so the
   query alone almost never wins by default (6-12 pages per half). Measured 2026-12-16 against two
   other rules for those pages (paired per-name F1 vs today, 95% intervals over sets): "everything

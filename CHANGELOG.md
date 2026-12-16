@@ -8,6 +8,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **A single sequence is treated like a few near-identical ones (presumed width).** A barcode gap
+  compares a cluster's spread with its distance to the rest, and one sequence has no spread to
+  measure, so each tool used a convention that two identical records escaped: whether a specimen
+  was sequenced once or twice could decide whether it lumped. Now no cluster is taken as narrower
+  than a presumed width, and a single sequence is taken as exactly that wide, as if a second
+  record of it lay that far away; one record, identical records and records closer than the
+  width are treated alike. New option `--presumed-width-mismatches` in `gaphack --target`,
+  `gaphack-blast` and `gaphack-refine` (need not be whole).
+  - **Target mode and `gaphack-blast`**: half of min-split (3 mismatches on full ITS); identical
+    sequences are also counted once, since a copy doubled the query's weight in the percentiles
+    and changed the result on 5-7% of test pages. On 5,644 test pages with the query's own species
+    removed, a lone query was lumped with another named species beyond min-split on 5.9% / 3.2%
+    of pages (two halves of the data); now 3.5% / 1.1%, the same as with a real second record.
+    The query cluster of ordinary pages changes on 14 and 4 of about 2,800 per half. The JSON
+    diagnostics gain `presumed_width` and `presumed_width_mismatches`.
+  - **`gaphack-refine`**: min-split less half a mismatch (3.5). A singleton is placed in its
+    nearest cluster only if no barcode gap of a mismatch or more separates them; otherwise it
+    stands as a cluster of its own. The split pass tests lone records like other parts, and the
+    merge of clusters without a barcode gap takes no cluster as narrower than the width
+    (`cluster_summary.tsv` reports a single sequence that wide). Names with a single sequence in a
+    test set were lumped into another name's cluster 20.7% / 19.8% of the time; now 16.2% / 14.4%,
+    at a cost of 0.0024 / 0.0013 in per-name F1 (about 1,240 more singletons per half).
+    `RefinementConfig(presumed_width=False)` keeps the rules of 0.8.0.
+  - The defaults come from the data: a named sequence's nearest relative of the same name is 0 or
+    1 mismatch away for 80% of sequences and within 3 for 90%. Full mode (`gaphack` without
+    `--target`) is unchanged so far.
 - **Target mode no longer discards a cluster because of a later merge within min-split.**
   `gaphack --target` and `gaphack-blast` choose the size with the widest gap among those that
   leave no sequence within min-split outside. Since 0.7.2 that was enforced by excluding every
@@ -21,8 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   give the query's own 2 records. On 5,700 test pages at the default thresholds the choice
   changes on 4 of 11,400 runs (P95 and P100), with no change in agreement with names.
 - **An undefined gap is reported as undefined, not as 0.** A gap needs pairs on both sides.
-  In target mode (`gaphack --target`, `gaphack-blast`) the query alone has none within its
-  cluster, and a cluster that takes in every sequence has none between. In full mode (`gaphack`)
+  In target mode (`gaphack --target`, `gaphack-blast`) a cluster that takes in every sequence
+  has none between (and the query alone none within, which the presumed width above now
+  fills). In full mode (`gaphack`)
   a single cluster has none between, and with the global gap a result of only singletons has
   none within. All of these reported a gap of 0, which reads as a measurement (the clusters
   touch). They now report `None` in the library and `null` in JSON (`--export-metrics`,
@@ -40,13 +67,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged, and the text output explains a positive gap with no barcode gap found. On 5,700
   test pages this turns `barcode_gap_found` false on 1.9% of pages at P95 (the default; 107
   of 5,700) and on 18.5% at P100 (1,052), and never turns it true.
-- **`gaphack-blast` no longer reports a gap for a query alone in its cluster.** It used the
-  query's identity to itself (100%) as the lowest identity in the cluster, so the gap was the
-  distance to the nearest hit and `barcode_gap_found` was always `true`, even when the query
-  was alone because no grouping had a gap. Now `gap_size_percent` is `null`,
-  `barcode_gap_found` is `false`, and the text output prints `Gap size: N/A`.
-  `nearest_non_member_identity` still gives the distance to the nearest hit. On 5,700 test
-  pages the query is alone on 17 at P95 and 22 at P100.
+- **`gaphack-blast`'s gaps take a query cluster as at least the presumed width wide.** A query
+  alone used its identity to itself (100%) as the lowest identity in its cluster, so its gap was
+  the whole distance to the nearest hit, and its `--nearest-cluster` gaps were `null`. Now the
+  lowest identity within a query cluster counts as at most 100% less the presumed width, and a
+  query alone as exactly that, in `gap_size_percent` and in the nearest-cluster gaps; the
+  identity statistics (`intra_cluster_identity`) are still as measured. A query cluster whose
+  members all lie within the presumed width of the query reports a gap smaller by up to that
+  width. `gap_size_percent` is `null`, and the text output prints `Gap size: N/A`, only when no
+  hit lies outside the query cluster.
 
 ### Fixed
 - **`gaphack-refine` runs that shared a `--distance-cache` folder could fail.** Two runs on the

@@ -535,3 +535,41 @@ class TestRefineLibraryFollowsTheCommand:
         from gaphack.cluster_refinement import refine_clusters
         with pytest.raises(ValueError, match="previous_algorithm"):
             refine_clusters({"a": ["s"], "b": ["t"]}, ["ACGT" * 150, "ACGA" * 150], ["s", "t"], 0.005, 0.02)
+
+
+class TestPresumedWidthOption:
+    """--presumed-width-mismatches overrides the default width in all three commands."""
+
+    def test_blast_reports_the_default_and_takes_a_value(self, tmp_path):
+        for given, expected in ((None, 3.0), ("1.5", 1.5)):
+            args = ["-q", "-o", tmp_path / "result.json"] + ([] if given is None else ["--presumed-width-mismatches", given])
+            assert _run(blast_main, "gaphack-blast", RUSSULA_50, *args) == 0
+            diagnostics = json.loads((tmp_path / "result.json").read_text())["diagnostics"]
+            assert diagnostics["presumed_width_mismatches"] == expected
+            assert diagnostics["presumed_width"] == pytest.approx(expected / diagnostics["normalization_length"])
+
+    @pytest.mark.parametrize("value", ["-1", "nan", "inf"])
+    def test_blast_rejects_a_bad_width(self, value, tmp_path):
+        assert _run(blast_main, "gaphack-blast", RUSSULA_50, "-q", "--presumed-width-mismatches", value,
+                    "-o", tmp_path / "result.json") == 1
+
+    def test_gaphack_takes_it_in_target_mode_only(self, tmp_path):
+        assert _run(gaphack_main, "gaphack", RUSSULA_50, "--presumed-width-mismatches", "2",
+                    "-o", tmp_path / "full") == 1
+        target = tmp_path / "target.fasta"
+        record = next(SeqIO.parse(RUSSULA_50, "fasta"))
+        target.write_text(f">{record.id}\n{record.seq}\n")
+        assert _run(gaphack_main, "gaphack", RUSSULA_50, "--target", target, "--presumed-width-mismatches", "2",
+                    "--export-metrics", tmp_path / "m.json", "-o", tmp_path / "target") == 0
+        assert _run(gaphack_main, "gaphack", RUSSULA_50, "--target", target, "--presumed-width-mismatches", "-2",
+                    "-o", tmp_path / "bad") == 1
+
+    def test_refine_takes_a_width_and_rejects_a_bad_one(self, tmp_path):
+        from gaphack.refine_cli import _mismatch_width
+        import argparse
+        assert _mismatch_width("3.5") == 3.5 and _mismatch_width("0") == 0.0
+        for bad in ("-1", "nan", "x"):
+            with pytest.raises(argparse.ArgumentTypeError):
+                _mismatch_width(bad)
+        assert _run(refine_main, "gaphack-refine", "-i", tmp_path, "-o", tmp_path / "out",
+                    "--presumed-width-mismatches", "-1") == 2

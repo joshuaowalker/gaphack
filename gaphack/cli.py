@@ -117,6 +117,16 @@ Examples:
         help='Clusters more than this many mismatches apart are kept split (default: 12 on full ITS)'
     )
     parser.add_argument(
+        '--presumed-width-mismatches',
+        type=float,
+        default=None,
+        metavar='W',
+        help='Target mode: the width presumed for a target cluster too tight to show its own (a '
+             'lone target, or identical or near-identical records). No target cluster is taken as '
+             'narrower, so one record and a few close records are treated alike (default: half of '
+             'min-split, 3 on full ITS; need not be whole). Identical sequences are always counted once'
+    )
+    parser.add_argument(
         '--min-split',
         type=float,
         default=None,
@@ -258,6 +268,17 @@ Examples:
         logging.error("Error: --target-percentile can only be used with --gap-method global or --target. "
                      "Local gap uses hardcoded multi-percentile calculation [90, 95, 100].")
         sys.exit(1)
+
+    if args.presumed_width_mismatches is not None:
+        if not args.target:
+            logging.error("Error: --presumed-width-mismatches can only be used with --target")
+            sys.exit(1)
+        from .refine_thresholds import ThresholdError, check_presumed_width
+        try:
+            check_presumed_width(args.presumed_width_mismatches)
+        except ThresholdError as e:
+            logging.error(f"Error: --presumed-width-mismatches: {e}")
+            sys.exit(1)
 
     # What can be said about the thresholds before the median length is known
     from .refine_thresholds import (CORE_FRACTION_MAX_LUMP, CORE_FRACTION_MIN_SPLIT, SCALED_DEFAULTS_WARNING,
@@ -451,10 +472,14 @@ Examples:
         if args.target:
             # Target mode clustering with MSA-based distance calculation
             logging.info("Running target mode clustering...")
+            presumed_width = thresholds.presumed_width(args.presumed_width_mismatches)
+            logging.info(f"Presumed width: {thresholds.presumed_width_mismatches(args.presumed_width_mismatches):g} "
+                         f"mismatches ({presumed_width:.6f})")
             clustering = TargetModeClustering(
                 min_split=thresholds.min_split,
                 max_lump=thresholds.max_lump,
                 target_percentile=args.target_percentile,
+                presumed_width=presumed_width,
             )
 
             if args.distance_matrix:

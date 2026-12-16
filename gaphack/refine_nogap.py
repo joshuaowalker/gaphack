@@ -53,20 +53,21 @@ def _pooled_percentiles(block: np.ndarray, group: np.ndarray, groups: int,
     return result
 
 
-def _width(matrix: np.ndarray, part: Sequence[int], fraction: float) -> float:
-    """The percentile of the distances within a cluster; 0 for a cluster with no scored pair."""
+def _width(matrix: np.ndarray, part: Sequence[int], fraction: float, floor: float = 0.0) -> float:
+    """The percentile of the distances within a cluster, and at least ``floor`` (the presumed
+    width); a cluster with no scored pair is ``floor`` wide."""
     if len(part) < 2:
-        return 0.0
+        return max(0.0, floor)
     within = matrix[np.ix_(part, part)][np.triu_indices(len(part), 1)]
     within = np.sort(within[~np.isnan(within)])
     if not len(within):
-        return 0.0
+        return max(0.0, floor)
     lower, upper, share = _positions(np.array([len(within)]), fraction)
-    return float(within[lower[0]] + share[0] * (within[upper[0]] - within[lower[0]]))
+    return max(float(within[lower[0]] + share[0] * (within[upper[0]] - within[lower[0]])), floor)
 
 
 def merge_without_gap(parts: Sequence[Sequence[int]], matrix: np.ndarray, max_lump: float,
-                      min_gap: float, percentile: float = 95) -> List[List[int]]:
+                      min_gap: float, percentile: float = 95, width_floor: float = 0.0) -> List[List[int]]:
     """Merge clusters that no barcode gap separates.
 
     The gap between two clusters is the low percentile of the distances between them minus the
@@ -81,6 +82,8 @@ def merge_without_gap(parts: Sequence[Sequence[int]], matrix: np.ndarray, max_lu
         max_lump: Largest linkage (high percentile of the distances between) a merge may have
         min_gap: A pair with a gap below this is merged
         percentile: The high percentile; the low one is its complement (default 95 and 5)
+        width_floor: No cluster is taken as narrower than this (the presumed width; a lone
+            sequence is exactly this wide)
 
     Returns:
         The merged clusters, each sorted, ordered by their first member. Equal gaps are merged
@@ -98,7 +101,7 @@ def merge_without_gap(parts: Sequence[Sequence[int]], matrix: np.ndarray, max_lu
     far = np.full((count, count), np.inf)       # their linkage
     for slot, part in enumerate(parts):
         near[slot], far[slot] = _pooled_percentiles(matrix[part], group, count, (low, high))
-    widths = np.array([_width(matrix, part, high) for part in parts])
+    widths = np.array([_width(matrix, part, high, width_floor) for part in parts])
     live = np.ones(count, dtype=bool)
     later = np.triu(np.ones((count, count), dtype=bool), 1)
 
@@ -117,7 +120,7 @@ def merge_without_gap(parts: Sequence[Sequence[int]], matrix: np.ndarray, max_lu
         own[parts[first]] = -1
         near[first], far[first] = _pooled_percentiles(matrix[parts[first]], own, count, (low, high))
         near[:, first], far[:, first] = near[first], far[first]
-        widths[first] = _width(matrix, parts[first], high)
+        widths[first] = _width(matrix, parts[first], high, width_floor)
     return [part for part in parts if part]
 
 
@@ -164,7 +167,8 @@ def cluster_pieces(clusters: Dict[str, List[str]], source, cutoff: float, percen
 
 
 def describe_clusters(clusters: Dict[str, List[str]], source, percentile: int = 95,
-                      pieces: Optional[Dict[str, List[List[str]]]] = None) -> List[Dict]:
+                      pieces: Optional[Dict[str, List[List[str]]]] = None,
+                      width_floor: float = 0.0) -> List[Dict]:
     """One record per cluster: size, width, nearest cluster and the barcode gap to it.
 
     Distances are in mismatches (``source.length`` times the stored distance). ``width`` is
@@ -173,7 +177,8 @@ def describe_clusters(clusters: Dict[str, List[str]], source, percentile: int = 
     a near neighbour of a member (``source.near``); ``gap`` is that distance minus the larger
     of the two widths, so a gap of at least one mismatch means a barcode gap separates the
     pair. A cluster with no near neighbour has no nearest cluster. With ``pieces``, the record
-    also counts the cluster's pieces.
+    also counts the cluster's pieces. No width is below ``width_floor`` (the presumed width, as
+    a distance), so a single sequence is reported that wide, as refinement treated it.
     """
     from .refine_final import _content_rank
     index, rank, length = source.index, _content_rank(source), source.length
@@ -182,7 +187,7 @@ def describe_clusters(clusters: Dict[str, List[str]], source, percentile: int = 
                  for cid, members in clusters.items()}
     cluster_at = {position: cid for cid, members in positions.items() for position in members}
     first = {cid: rank(members[0]) for cid, members in positions.items()}
-    widths = {cid: _width(source.submatrix(members), range(len(members)), high)
+    widths = {cid: _width(source.submatrix(members), range(len(members)), high, width_floor)
               for cid, members in positions.items()}
     between: Dict[Tuple[str, str], float] = {}
 

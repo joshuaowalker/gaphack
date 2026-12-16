@@ -218,14 +218,14 @@ class TestBlastAnalyzer:
         assert result.query_id == "query"
         assert result.total_sequences == 2
         assert result.query_cluster_size == 1
-        # The query alone has nothing within its cluster to measure, so no gap: the distance
-        # to the nearest hit is reported on its own. Before 0.8.1 the query's identity to
-        # itself (100%) stood in, and this reported a gap of 15%
-        assert result.barcode_gap_found is False
-        assert result.gap_size_percent is None
+        # The query alone is taken as the presumed width wide, as if a second record of it lay
+        # that far: its lowest identity within counts as 100% less that width. Before 0.8.1 its
+        # identity to itself (100%) stood in, and this reported a gap of 15%
+        ceiling = 100.0 * (1 - result.presumed_width)
+        assert result.barcode_gap_found is True
+        assert result.gap_size_percent == pytest.approx(ceiling - 85.0)
         assert result.nearest_non_member_identity == pytest.approx(85.0)
-        assert result.to_dict()["summary"]["gap_size_percent"] is None
-        assert "Gap size: N/A" in format_text_output(result)
+        assert result.intra_cluster_identity["min"] is None       # nothing measured within
         assert result.sequences[0].in_query_cluster is True
         assert result.sequences[1].in_query_cluster is False
 
@@ -1112,6 +1112,24 @@ class TestNearestCluster:
         assert d["nearest_cluster"] is None
         assert all(s["in_nearest_cluster"] is None for s in d["sequences"])
         assert format_tsv_output(result).split("\n")[1].endswith("\t")
+
+    def test_a_query_alone_is_compared_at_the_presumed_width(self):
+        """A query alone has no pairs within; it is taken as the presumed width wide (half of
+        min_split, 0.25% here), so its gaps to the nearest cluster are numbers, not null."""
+        m = np.full((7, 7), 0.08)
+        m[1:5, 1:5] = 0.004
+        m[5:7, 5:7] = 0.004
+        m[0, 1:5] = m[1:5, 0] = 0.03
+        np.fill_diagonal(m, 0.0)
+        result = self._analyze(m, find_nearest_cluster=True)
+        assert [s.index for s in result.sequences if s.in_query_cluster] == [0]
+        assert result.presumed_width == pytest.approx(0.0025)
+        assert result.barcode_gap_found and result.gap_size_percent == pytest.approx(99.75 - 97.0)
+        assert result.nearest_cluster.member_indices == [1, 2, 3, 4]
+        for pct in (90, 95, 100):
+            gap = result.nearest_cluster.gaps[pct]
+            assert gap.intra_lower_identity == pytest.approx(99.75)
+            assert gap.gap_size_percent == pytest.approx(2.75)
 
     def test_not_requested_leaves_output_unchanged(self):
         result = self._analyze(_three_groups_matrix())

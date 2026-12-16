@@ -87,6 +87,8 @@ gaphack-blast input.fasta --format json
     "max_lump": 0.01846,
     "min_split_mismatches": 6,
     "max_lump_mismatches": 12,
+    "presumed_width": 0.00462,
+    "presumed_width_mismatches": 3.0,
     "target_percentile": 95,
     "normalization_length": 650,
     "distance_method": "affine",
@@ -162,6 +164,8 @@ Human-readable report for debugging.
 | `max_lump` | float | Distance above which sequences never merge, likewise |
 | `min_split_mismatches` | int or null | The min-split threshold in whole mismatches; null when thresholds were given as fractions |
 | `max_lump_mismatches` | int or null | The max-lump threshold in whole mismatches, likewise |
+| `presumed_width_mismatches` | float or null | The width presumed for a query cluster too tight to show its own (a query alone, or near-identical records), in mismatches; no query cluster is taken as narrower. Null in a result that analyzed nothing |
+| `presumed_width` | float or null | The same as a fraction of `normalization_length` |
 | `target_percentile` | int | Linkage/gap percentile used to grow the cluster(s) |
 | `normalization_length` | int | Median sequence length used for normalization |
 | `distance_method` | string | How pairs were aligned: `affine` (each pair on its own, the default) or `spoa` (one alignment of all sequences) |
@@ -222,7 +226,9 @@ Each identity distribution has `count`, `min`, `p5`, `p10`, `p25`, `median`, `p7
 `p90`, `p95`, `max` and `mean` (identity %, normalized; `null` when there are no pairs).
 
 Each gap entry has `intra_lower_identity`, `inter_upper_identity`, `gap_size_percent`
-and `gap_exists`, or is `null` when either side has no pairs (a query cluster of one).
+and `gap_exists`, or is `null` when there are no pairs between the clusters. The query
+cluster's side is taken as no higher than 100% less the presumed width, and a query alone in
+its cluster as exactly that (before 0.8.1 its gaps were `null`).
 At percentile P the query cluster's within-cluster identities are cut at their
 (100−P)th percentile and the between-cluster identities at their Pth percentile, so
 `p100` compares the lowest identity within the query cluster with the highest identity
@@ -266,11 +272,14 @@ gap_size_percent = min(intra_cluster_identity) - max(inter_cluster_identity)
   still separate by chance, and `gap_size_percent` is positive while `barcode_gap_found` is
   `false`. The text output says so on the "Barcode gap found" line. (Before 0.8.1 only
   `gap_size_percent` decided.)
-- **`null`**: The gap cannot be measured, because one side has nothing in it: the query is
-  alone in its cluster, or no hit lies outside the cluster. `barcode_gap_found` is then
-  `false`. For a query alone, `nearest_non_member_identity` still gives its distance to the
-  nearest hit. (Before 0.8.1 a query alone reported that distance as its gap, as if its
-  identity to itself, 100%, were the lowest in its cluster, so it always showed a gap.)
+- **The presumed width**: the lowest identity within the query cluster counts as at most
+  100% less `presumed_width_mismatches` (as a percentage of `normalization_length`), and a
+  query alone in its cluster as exactly that, as if a second record of it lay that far away.
+  So `gap_size_percent = min(intra_cluster_identity.min, 100 - presumed width) -
+  nearest_non_member_identity`. (Before 0.8.1 a query alone used its identity to itself, 100%,
+  and its gap was the whole distance to the nearest hit.)
+- **`null`**: no hit lies outside the query cluster, so there is nothing to compare with.
+  `barcode_gap_found` is then `false`.
 
 Example:
 - Intra-cluster min: 98.5% (most distant conspecific)
@@ -335,6 +344,7 @@ query, so that rule could throw away a query cluster that left nothing close out
 |-----------|---------|----------|--------|
 | `min_split_mismatches` | 6 on full ITS | `--min-split-mismatches` | Sequences up to this many mismatches from the cluster always join it |
 | `max_lump_mismatches` | 12 on full ITS | `--max-lump-mismatches` | Sequences more than this many mismatches away never join it |
+| `presumed_width_mismatches` | half of min-split (3 on full ITS) | `--presumed-width-mismatches` | No query cluster is taken as narrower: one record and a few near-identical ones are treated alike. Identical sequences are always counted once |
 | `min_split`, `max_lump` | not set | `--min-split`, `--max-lump` | Deprecated: the same thresholds as fractions of the median length. If either is given both are fractions (the other at 0.01 or 0.02), and no count may be given |
 | `target_percentile` | 95 | `--target-percentile` | Linkage/gap percentile, as in `gaphack --target`; 100 is complete linkage, the default before 0.8.0 |
 | `find_nearest_cluster` | False | `--nearest-cluster` | Also form and report the nearest cluster |
