@@ -502,7 +502,8 @@ The query's cluster grows as in `gaphack --target`, with the same defaults: a hi
 **Key output fields:**
 - `in_query_cluster`: Boolean indicating if sequence is conspecific with query
 - `identity_to_query`: MycoBLAST-adjusted identity percentage
-- `barcode_gap_found`: Whether a clear species boundary was detected
+- `barcode_gap_found`: Whether a clear species boundary was detected (the query cluster was
+  chosen by a barcode gap, and the identities to the query separate its members from the rest)
 - `gap_size_percent`: Magnitude of the barcode gap (`null` when it cannot be measured: the
   query alone in its cluster, or no hit outside it)
 - `nearest_cluster` (with `--nearest-cluster`): the cluster grown from the closest

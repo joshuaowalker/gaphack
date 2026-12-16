@@ -134,7 +134,7 @@ Human-readable report for debugging.
 |-------|------|-------------|
 | `total_sequences` | int | Total input sequences including query |
 | `query_cluster_size` | int | Sequences classified as conspecific (including query) |
-| `barcode_gap_found` | bool | Whether a clear species boundary was detected |
+| `barcode_gap_found` | bool | Whether a clear species boundary was detected: the query cluster was chosen by a barcode gap, and `gap_size_percent` is positive (see below) |
 | `gap_size_percent` | float or null | Gap magnitude in percentage points (see below); `null` when it cannot be measured |
 | `medoid_id` | string | ID of the most representative sequence in query cluster |
 | `medoid_index` | int | 0-based index of the medoid |
@@ -258,6 +258,14 @@ gap_size_percent = min(intra_cluster_identity) - max(inter_cluster_identity)
 
 - **Positive gap**: Clear species boundary exists
 - **Zero/negative gap**: No clear boundary; classification is uncertain
+- **`barcode_gap_found`** is `true` only if `gap_size_percent` is positive and the query
+  cluster was chosen by a barcode gap. The cluster is grown hit by hit, and each size is scored
+  by the gap between all pairs within it and all pairs across, at the target percentile. When
+  no size within max-lump has a positive gap, the cluster is chosen by default (the size with
+  the least negative gap, or every hit within reach); the identities to the query can then
+  still separate by chance, and `gap_size_percent` is positive while `barcode_gap_found` is
+  `false`. The text output says so on the "Barcode gap found" line. (Before 0.8.1 only
+  `gap_size_percent` decided.)
 - **`null`**: The gap cannot be measured, because one side has nothing in it: the query is
   alone in its cluster, or no hit lies outside the cluster. `barcode_gap_found` is then
   `false`. For a query alone, `nearest_non_member_identity` still gives its distance to the
