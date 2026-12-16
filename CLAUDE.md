@@ -188,7 +188,7 @@ with its far group removed (max-lump 20: P95 lumped 43 with no gap, P100 split 2
 directly on random matrices. On the 5,700 harness pages at the default thresholds the fix changes
 4 of 11,400 runs (P95 and P100), names level: rare at max-lump 12.
 
-### Undefined Gaps (Target Mode Done, Full Mode Not Yet)
+### Undefined Gaps (Reported as None Since 0.8.1)
 A gap needs pairs on both sides. The query alone has none within; a configuration that takes in every
 sequence has none between. Target mode used to give both a gap of 0, which reads as "the clusters
 touch" (a real value: on whole-mismatch distances a measured gap of exactly 0 is common).
@@ -208,12 +208,17 @@ touch" (a real value: on whole-mismatch distances a measured gap of exactly 0 is
   (halves A / B); "cut at 8 mismatches" +0.0002 / +0.0008 and +0.0027 / +0.0033, intervals
   including 0, but the query cluster cuts a firm supertree clade more often (0.25 of pages at P95
   against 0.21). Kept as it is; what changed is that such a page reports no gap.
-- **Full mode still uses 0.0** for one cluster (no pairs between) and, with the global gap, for all
-  singletons (no pairs within): the empty metrics of `GapCalculator`, `len(clusters) <= 1` in the
-  local gap, and `json_safe_config` in `core.py`. gaphack-refine reads the value: the fallback-cut
-  test in `apply_full_gaphack_to_scope_with_metadata` (all singletons must keep triggering the cut),
-  the scope debug line and the iteration statistics. Convert it at the output boundary and check
-  that gaphack-refine's results do not change.
+- **Full mode** (`GapOptimizedClustering`, `HistogramGapClustering`) reports `None` for one cluster
+  (no pairs between) and, with the global gap, for all singletons (no pairs within); the local gap
+  gives a single sequence a width of 0, so its all-singletons gap is a number
+  (`_gap_is_undefined`). The conversion is at the output only (`gap_history`, `json_safe_config`):
+  inside, the 0.0 of `GapCalculator`'s empty metrics and of `len(clusters) <= 1` in the local gap
+  still competes, so merges and results are unchanged (gaphack and gaphack-refine outputs compared
+  with 0.8.0 on the Russula 100 and 500 subsets: identical).
+- **gaphack-refine maps `None` back to 0.0** in `apply_full_gaphack_to_scope_with_metadata`, so its
+  statistics are as before; all singletons still trigger the fallback cut (`best_gap is None`).
+  Divergence between gaphack-refine and the other tools is acceptable; between gaphack, target
+  mode and gaphack-blast, keep the conventions the same.
 
 ### Default Thresholds of the Core Tools
 `gaphack` (both modes) and `gaphack-blast` take min-split and max-lump as whole mismatches at

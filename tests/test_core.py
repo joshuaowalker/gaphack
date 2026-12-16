@@ -960,3 +960,55 @@ class TestMergeTieBreaking:
         c2, s2, _ = auto.cluster(m.copy())
         assert sorted(map(sorted, c1)) == sorted(map(sorted, c2))
         assert sorted(s1) == sorted(s2)
+
+
+class TestUndefinedGap:
+    """A configuration with no pairs on one side has no gap: one cluster (none between), or
+    with the global gap all singletons (none within). It is reported as None; it still
+    competes as 0.0 inside, so the clusters are those of 0.8.0."""
+
+    L = 600.0
+
+    def _line(self, positions):
+        x = np.array(positions, dtype=float)
+        return np.abs(x[:, None] - x[None, :]) / self.L
+
+    def _cluster(self, matrix, gap_method, histogram=False):
+        from gaphack.gap_histogram import HistogramGapClustering
+        cls = HistogramGapClustering if histogram else GapOptimizedClustering
+        clustering = cls(min_split=(6 + 1e-6) / self.L, max_lump=(12 + 1e-6) / self.L,
+                         gap_method=gap_method, show_progress=False, single_process=True)
+        return clustering.cluster(matrix)
+
+    @pytest.mark.parametrize("gap_method, histogram", [("global", False), ("global", True), ("local", False)])
+    def test_one_cluster(self, gap_method, histogram):
+        # Everything within min-split of everything: one cluster after the fast merges
+        clusters, singletons, metrics = self._cluster(self._line([0, 1, 2, 3, 4, 5]), gap_method, histogram)
+        assert len(clusters) == 1 and singletons == []
+        best = metrics['best_config']
+        assert best['gap_size'] is None
+        if gap_method == 'global':
+            assert all(v == {'gap_size': None, 'gap_exists': False, 'intra_upper': None, 'inter_lower': None}
+                       for v in best['gap_metrics'].values())
+        else:
+            assert best['gap_metrics'] is None
+
+    @pytest.mark.parametrize("histogram", [False, True])
+    def test_all_singletons_with_the_global_gap(self, histogram):
+        # Farther apart than max-lump: nothing merges, so there are no pairs within clusters
+        clusters, singletons, metrics = self._cluster(self._line([0, 20, 40]), "global", histogram)
+        assert clusters == [] and len(singletons) == 3
+        assert metrics['best_config']['gap_size'] is None
+
+    def test_all_singletons_with_the_local_gap_are_measured(self):
+        # The local gap gives a single sequence a width of 0: its gap is a number
+        _, _, metrics = self._cluster(self._line([0, 20, 40]), "local")
+        assert metrics['best_config']['gap_size'] > 0
+
+    def test_a_measured_gap_is_a_number_and_json_has_no_nan(self):
+        import json
+        clusters, _, metrics = self._cluster(self._line([0, 1, 2, 30, 31, 32]), "global")
+        assert sorted(map(sorted, clusters)) == [[0, 1, 2], [3, 4, 5]]
+        assert metrics['best_config']['gap_size'] == pytest.approx((28 - 2) / self.L, abs=1 / self.L)
+        text = json.dumps(metrics)
+        assert "NaN" not in text and "Infinity" not in text

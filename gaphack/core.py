@@ -15,6 +15,10 @@ from tqdm import tqdm
 from concurrent.futures import ProcessPoolExecutor
 import os
 
+# The metrics of a configuration whose gap is undefined: it has no pairs on one side (see
+# GapOptimizedClustering._gap_is_undefined and target mode). Reported as None, never as a number
+UNDEFINED_GAP = {'gap_size': None, 'gap_exists': False, 'intra_upper': None, 'inter_lower': None}
+
 
 def _merge_candidate_key(gap: float, merge_distance: float, epsilon: float) -> tuple:
     """Comparison key for choosing among candidate merges.
@@ -735,6 +739,14 @@ class GapOptimizedClustering:
         if self.gap_method not in ['global', 'local']:
             raise ValueError(f"gap_method must be 'global' or 'local', got '{self.gap_method}'")
 
+    def _gap_is_undefined(self, clusters: List[Set[int]]) -> bool:
+        """Whether a configuration's gap is undefined: it has no pairs between clusters (one
+        cluster), or, with the global gap, no pairs within (no cluster of two or more). The
+        local gap gives a single sequence a width of 0, so for it only one cluster is."""
+        if len(clusters) <= 1:
+            return True
+        return self.gap_method == 'global' and all(len(cluster) == 1 for cluster in clusters)
+
     def _resolve_tie_break_epsilon(self, normalization_length: Optional[int]) -> float:
         """Resolve tie_break_epsilon to a numeric value for this run.
 
@@ -916,11 +928,12 @@ class GapOptimizedClustering:
                     current_gap = gap_metrics[f'p{self.target_percentile}']['gap_size']
                     gap_exists = bool(gap_metrics[f'p{self.target_percentile}']['gap_exists'])
 
+                undefined = self._gap_is_undefined(clusters)
                 gap_history.append({
                     'num_clusters': len(clusters),
                     'merge_distance': float(best_merge_distance),
-                    'gap_size': float(current_gap),
-                    'gap_exists': gap_exists
+                    'gap_size': None if undefined else float(current_gap),
+                    'gap_exists': False if undefined else gap_exists
                 })
                 
                 # Track best configuration encountered so far
@@ -981,16 +994,19 @@ class GapOptimizedClustering:
         final_clusters.sort(key=len, reverse=True)
         singletons = list(singletons_set)
         
-        # A single-cluster configuration has no inter-cluster distances, so its gap is
-        # undefined and defaults to 0.0; it wins only when no multi-cluster partition
-        # scored a positive gap. Make that verdict explicit rather than silent.
+        # A configuration with no pairs on one side (one cluster, or with the global gap no
+        # cluster of two or more) has an undefined gap. It competes as 0.0, so it wins only when
+        # no other partition scored a positive gap; it is reported as undefined (None)
+        best_undefined = self._gap_is_undefined(best_config['clusters'])
         if len(best_config['clusters']) == 1:
             self.logger.info(
                 "Best configuration is a single cluster: no multi-cluster partition achieved "
-                "a positive gap within thresholds (single-cluster gap is undefined, reported as 0.0)")
+                "a positive gap within thresholds (the gap of a single cluster is undefined)")
 
         # Report gap components from the best configuration
-        if best_config['gap_metrics'] is not None:
+        if best_undefined:
+            self.logger.info("Gap optimization complete. Best gap: undefined")
+        elif best_config['gap_metrics'] is not None:
             if self.gap_method == 'local':
                 # For local gap, best_config['gap_metrics'] is a float
                 self.logger.info(f"Gap optimization complete. Best local gap: {best_config['gap_size']:.4f}")
@@ -1010,12 +1026,18 @@ class GapOptimizedClustering:
             self.logger.info(f"No clusters formed, {len(singletons)} singletons")
         
         # Convert sets to lists for JSON serialization
+        gap_metrics = best_config['gap_metrics']
+        if best_undefined and isinstance(gap_metrics, dict):
+            gap_metrics = {key: dict(UNDEFINED_GAP) for key in gap_metrics}
+        elif best_undefined:
+            gap_metrics = None
         json_safe_config = {
             'clusters': [list(cluster) for cluster in best_config['clusters']],
-            'gap_size': float(best_config['gap_size']),
+            # None when the chosen configuration's gap is undefined
+            'gap_size': None if best_undefined else float(best_config['gap_size']),
             'merge_distance': float(best_config['merge_distance']),
             'gap_percentile': int(best_config['gap_percentile']),
-            'gap_metrics': best_config['gap_metrics']
+            'gap_metrics': gap_metrics
         }
         
         # Return clusters, singletons, and optimization history
