@@ -265,7 +265,7 @@ gaphack input.fasta --target seeds.fasta -o target_results
 
 Target mode focuses on growing one cluster from the provided seed sequences, making it suitable for cases where you want to extract sequences similar to specific targets without attempting to cluster all remaining sequences.
 
-The cluster grows one sequence at a time, closest first, up to `--max-lump-mismatches`. The result is the size with the widest gap among those that include every merge made within `--min-split-mismatches`: sequences that close to the cluster always join it.
+The cluster grows one sequence at a time, closest first, up to `--max-lump-mismatches`. The result is the size with the widest gap among those that leave no sequence within `--min-split-mismatches` of the cluster outside it: sequences that close to the cluster always join it.
 
 ### Iterative Refinement (`gaphack-refine`)
 

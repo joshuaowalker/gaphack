@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Target mode no longer discards a cluster because of a later merge within min-split.**
+  `gaphack --target` and `gaphack-blast` choose the size with the widest gap among those that
+  leave no sequence within min-split outside. Since 0.7.2 that was enforced by excluding every
+  size before the last merge within min-split. With percentile linkage (P95, the default) the
+  last members of a large neighbouring group fall within min-split of the grown cluster,
+  although they are far from the query; their merges then excluded the query's own cluster,
+  even though it left nothing close outside. A size is now excluded only when the merge right
+  after it is within min-split, which is exactly when a sequence that close is left out. On a
+  reported BLAST page with its far group removed (max-lump 20 mismatches), P95 lumped the
+  query with a group 13 mismatches away (43 sequences, no gap) while P100 split it; both now
+  give the query's own 2 records. On 5,700 test pages at the default thresholds the choice
+  changes on 4 of 11,400 runs (P95 and P100), with no change in agreement with names.
 - **An undefined gap is reported as undefined, not as 0.** A gap needs pairs on both sides:
   a cluster of the query alone has none within it, and a cluster that takes in every sequence
   has none between. Target mode (`gaphack --target` and `gaphack-blast`) gave both a gap of

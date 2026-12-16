@@ -174,19 +174,19 @@ convention. So a result can change with whether a specimen appears as one record
   question toward lumping rather than splitting: send any cluster too tight to show its own width
   (identical or near-identical records) through singleton placement, so two records behave like one.
 
-### Target Mode: the min_split Reset (Candidate Defect)
-Found 2026-12-15, same case. In `TargetModeClustering.cluster` (the `update_best` block), a merge
-within min_split restarts the best configuration whatever its gap; the intent is that full mode's
-rule (all merges within min_split come first) holds in target mode too. But the test is against the
-grown cluster, not against the configurations it discards. At P95, once growth has absorbed most of
-a tight neighbouring group, the stragglers fall within min_split of the grown cluster, their merges
-count as mandatory, and earlier configurations are discarded although they separated no pair within
-min_split (the stragglers are close to the neighbours, not to the query). With the case's far group
-removed and max-lump 20, P95 lumps (43) while P100 splits (2). The rule came with 0.7.2 (ef2a463);
-0.7.0 split the same input at P95. Full mode does not do this: it merges the neighbours among
-themselves first and keeps both configurations as candidates. A fix changes gaphack-blast results, so
-its downstream callers need to hear of it. Test with a lone query beside a tight group and nothing
-farther, at P95 and P100.
+### Target Mode: Which Configurations Are Candidates (Fixed in 0.8.1)
+Sequences within min_split always belong together, so target mode must not choose a configuration
+that leaves one outside. Growth always takes the closest remaining sequence (by the percentile
+linkage), so the merge after a configuration is its nearest outsider: a configuration is a candidate
+unless the merge right after it is within min_split (`TargetModeClustering.cluster`, `pending`).
+From 0.7.2 (ef2a463) to 0.8.0 a merge within min_split instead discarded every earlier configuration.
+At P95, once growth has absorbed most of a tight neighbouring group, its last members fall within
+min_split of the grown cluster although they are far from the query, and their merges discarded the
+query's own cluster, which left nothing close outside. Found 2026-12-15 on a user-reported BLAST page
+with its far group removed (max-lump 20: P95 lumped 43 with no gap, P100 split 2; both give 2 now).
+`tests/test_target_clustering.py::TestMandatoryMerges` has that structure and checks the guarantee
+directly on random matrices. On the 5,700 harness pages at the default thresholds the fix changes
+4 of 11,400 runs (P95 and P100), names level: rare at max-lump 12.
 
 ### Undefined Gaps (Target Mode Done, Full Mode Not Yet)
 A gap needs pairs on both sides. The query alone has none within; a configuration that takes in every
@@ -197,14 +197,17 @@ touch" (a real value: on whole-mismatch distances a measured gap of exactly 0 is
   the query's 100% identity to itself as the cluster's lowest, so a lone query always "had a gap").
   Use `None`, never NaN: `json.dump` writes NaN as a bare `NaN`, which is not JSON, and NaN
   comparisons are silently false where `None` fails loudly.
-- **The choice is unchanged so far**: `ranked_gap` lets an undefined gap compete as 0. That rule is
-  arbitrary on pages where no configuration has a positive gap: the query alone wins over every
-  negative gap if growth stops at max-lump with sequences left, everything wins (tie to the larger)
-  if growth takes in every sequence, and if a merge within min_split has discarded the query alone,
-  the least negative gap wins, in effect a cut at min_split. Which of these a page gets depends on
-  whether the query has a relative within min_split and on what lies beyond max-lump. Candidate
-  rule (the maintainer's preference, to be measured): with no positive gap, take everything within
-  max-lump and report no gap.
+- **The choice is unchanged** (`ranked_gap`: an undefined gap competes as 0). On pages where no
+  candidate has a positive gap, that means: everything if growth takes in every sequence (tie to the
+  larger), otherwise the least negative gap, in effect a cut near min_split; the query alone only
+  when nothing is within min_split of it. Pages without a positive gap are common on the harness
+  (22-24% at P95, 43-47% at P100), but a merge within min_split happens on 99% of pages, so the
+  query alone almost never wins by default (6-12 pages per half). Measured 2026-12-16 against two
+  other rules for those pages (paired per-name F1 vs today, 95% intervals over sets): "everything
+  within max-lump" -0.0025 / +0.0004 at P95 and -0.0103 [-0.0199, -0.0010] / -0.0009 at P100
+  (halves A / B); "cut at 8 mismatches" +0.0002 / +0.0008 and +0.0027 / +0.0033, intervals
+  including 0, but the query cluster cuts a firm supertree clade more often (0.25 of pages at P95
+  against 0.21). Kept as it is; what changed is that such a page reports no gap.
 - **Full mode still uses 0.0** for one cluster (no pairs between) and, with the global gap, for all
   singletons (no pairs within): the empty metrics of `GapCalculator`, `len(clusters) <= 1` in the
   local gap, and `json_safe_config` in `core.py`. gaphack-refine reads the value: the fallback-cut
@@ -622,9 +625,9 @@ of gaphack-refine's two-level output and of the hierarchical prototype in the fi
    gaphack-refine's split pass and merge use).
 2. **How far to look.** At the default max-lump the lump in this case is not on the path at all.
    Search somewhat beyond max-lump and flag candidates past it, rather than hide them.
-3. **The min_split reset** (see "Target Mode: the min_split Reset" under Technical Debt). It can
-   discard the query-alone configuration on its own. Whether such configurations are viable has to
-   be decided first, or the list would contain candidates the main answer treats as invalid.
+3. **Candidates only.** List only configurations the main answer could choose: those not followed
+   directly by a merge within min_split (see "Target Mode: Which Configurations Are Candidates",
+   fixed in 0.8.1).
 4. **Relation to `--nearest-cluster`**, which already shows the neighbouring group when the query
    is split, but not the split when the query is lumped.
 
