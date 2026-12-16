@@ -921,7 +921,12 @@ class BlastAnalyzer:
         # Positive means clear separation
         if nearest_non_member is not None and intra_min is not None:
             gap_size_percent = intra_min - nearest_non_member
-            gap_found = gap_size_percent > 0
+            # Found only if the cluster was chosen by a barcode gap at the target percentile. When
+            # no size within max-lump has one, the cluster is chosen by default (the least
+            # negative gap, or everything within reach), and the identities to the query can
+            # still separate by chance
+            chosen_gap = (clustering_metrics or {}).get('best_config', {}).get('gap_size')
+            gap_found = gap_size_percent > 0 and chosen_gap is not None and chosen_gap > 0
         else:
             gap_found = False
             gap_size_percent = None
@@ -1078,7 +1083,11 @@ def format_text_output(result: BlastAnalysisResult) -> str:
     lines.append("-" * 40)
     lines.append(f"Total sequences: {result.total_sequences}")
     lines.append(f"Query cluster size: {result.query_cluster_size}")
-    lines.append(f"Barcode gap found: {'Yes' if result.barcode_gap_found else 'No'}")
+    no_gap_by_choice = (not result.barcode_gap_found and result.gap_size_percent is not None
+                        and result.gap_size_percent > 0)
+    lines.append(f"Barcode gap found: {'Yes' if result.barcode_gap_found else 'No'}"
+                 + (f" (no cluster size within max-lump has a barcode gap at "
+                    f"P{result.target_percentile})" if no_gap_by_choice else ""))
 
     if result.medoid_id is not None:
         medoid_is_query = " (query)" if result.medoid_index == 0 else ""

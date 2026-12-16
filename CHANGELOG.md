@@ -26,12 +26,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   0, which reads as a measurement ("the clusters touch"). It now reports `None` in the library
   and `null` in JSON (`--export-metrics`, `gap_history` and `best_config`). The choice of
   cluster is unchanged: an undefined gap still competes as 0.
+- **`gaphack-blast` reports a barcode gap only if the query cluster was chosen by one.**
+  `barcode_gap_found` was `true` whenever the members' identities to the query were all higher
+  than those of the non-members. But the cluster is chosen by the gap between all pairs within
+  it and all pairs across (at the target percentile), and on many pages no size within
+  max-lump has a positive gap: the cluster is then a default (the least negative gap, or every
+  hit within reach), and the identities to the query can still separate by chance. Now
+  `barcode_gap_found` also needs the chosen size's gap to be positive; `gap_size_percent` is
+  unchanged, and the text output explains a positive gap with no barcode gap found. On 5,700
+  test pages this turns `barcode_gap_found` false on 1.9% of pages at P95 (the default; 107
+  of 5,700) and on 18.5% at P100 (1,052), and never turns it true.
 - **`gaphack-blast` no longer reports a gap for a query alone in its cluster.** It used the
   query's identity to itself (100%) as the lowest identity in the cluster, so the gap was the
   distance to the nearest hit and `barcode_gap_found` was always `true`, even when the query
   was alone because no grouping had a gap. Now `gap_size_percent` is `null`,
   `barcode_gap_found` is `false`, and the text output prints `Gap size: N/A`.
-  `nearest_non_member_identity` still gives the distance to the nearest hit.
+  `nearest_non_member_identity` still gives the distance to the nearest hit. On 5,700 test
+  pages the query is alone on 17 at P95 and 22 at P100.
 
 ### Fixed
 - **`gaphack-refine` runs that shared a `--distance-cache` folder could fail.** Two runs on the

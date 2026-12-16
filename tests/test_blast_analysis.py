@@ -167,6 +167,29 @@ class TestBlastAnalyzer:
         for seq in result.sequences:
             assert seq.in_query_cluster is True
 
+    @pytest.mark.parametrize("chosen_gap, found", [(0.004, True), (-0.002, False), (None, False)])
+    def test_gap_found_only_when_the_cluster_was_chosen_by_a_gap(self, chosen_gap, found):
+        """The members are closer to the query than any non-member, so the query-centred gap is
+        positive. A gap is found only if target mode chose the cluster by a positive gap: with
+        none within max-lump the cluster is a default (least negative gap, or everything)."""
+        distance_matrix = np.array([
+            [0.0,  0.01, 0.03],
+            [0.01, 0.0,  0.03],
+            [0.03, 0.03, 0.0],
+        ])
+        with patch('gaphack.blast_analysis.PairwiseDistanceProvider') as mock_class:
+            mock_class.return_value = create_mock_distance_provider(distance_matrix)
+            with patch('gaphack.blast_analysis.TargetModeClustering') as mock_clustering_class:
+                mock_clustering = MagicMock()
+                mock_clustering_class.return_value = mock_clustering
+                mock_clustering.cluster.return_value = ([0, 1], [2], {'best_config': {'gap_size': chosen_gap}})
+                result = self.analyzer.analyze(["SEQ0", "SEQ1", "SEQ2"], ["query", "hit1", "hit2"])
+
+        assert result.gap_size_percent == pytest.approx(2.0)
+        assert result.barcode_gap_found is found
+        text = format_text_output(result)
+        assert ("no cluster size within max-lump has a barcode gap" in text) is (not found)
+
     def test_two_sequences_different_clusters(self):
         """Test edge case: query + 1 distant sequence (via mocked distances)."""
         distance_matrix = np.array([
