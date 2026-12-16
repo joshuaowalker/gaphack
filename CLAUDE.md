@@ -146,6 +146,59 @@ candidate merges by smaller merge distance. Defaults to "auto" =
 (per scope in refinement) — validated 2026-08-21: fixes kat/oly (ARI
 0.750→0.867, label-pure), byte-identical partitions on every other labeled set.
 
+### Single Sequences and Record Count (Fix Pending)
+Found 2026-12-15 on the BLAST-page case described under "gaphack-blast: Report Every Viable Gap"
+(Future Work). A single sequence has no pairs inside, so its width is undefined, and each tool fills
+that hole with its own convention. Two identical records have a measured width of 0 and escape every
+convention. So a result can change with whether a specimen appears as one record or as two.
+- **Target mode** (gaphack-blast, `gaphack --target`): `_calculate_target_gap_metrics` gives a lone
+  query a gap of 0, and `cluster` breaks ties toward the larger cluster, so the query alone can never
+  win on gap. On the case with its far group removed (P100, max-lump 20): one record lumps (42), two
+  identical records split (2). On the 5,700 harness pages this convention decided only 2 pages.
+- **Percentile weighting, the larger effect** (target mode at P95): an identical copy of the query
+  doubles its weight in the P95 linkage and in the gap's percentiles. It changes the query cluster on
+  5-6% of pages, mostly making it smaller. At P100 no page changes once a lone query has a width.
+- **gaphack-refine**: the scope objective counts only pairs within clusters, so shedding a lone
+  sequence costs it nothing. `place_singletons` (`refine_final.py`) then returns clusters of exactly
+  one record to their nearest cluster by distance alone (median within max-lump, runner-up at least
+  the placement margin farther), and `consolidate_parts` in the split pass returns lone records to
+  the nearest part without a test. A two-record cluster goes through neither. On the case, one record
+  lumps at max-lump 20 (and at 12 with 0.7.x-style distances) where two records split.
+- **Tried and not adopted: a presumed width** (no cluster taken as tighter than half of min-split, or
+  min-split less half a mismatch). In target mode names stayed level (the larger width lumps a little
+  more), but copies still changed 5-6% of pages at P95. In gaphack-refine, with singleton placement and
+  the split pass made gap-tested at that width, one record and two records agree, but 1,200-1,600 more
+  sequences per half stay singletons and per-name F1 falls by 0.001 to 0.004.
+- **Not yet tried**: count identical sequences once, both in target mode's percentiles and in deciding
+  what is a singleton (this would not cover near-identical records). In gaphack-refine, settle the
+  question toward lumping rather than splitting: send any cluster too tight to show its own width
+  (identical or near-identical records) through singleton placement, so two records behave like one.
+
+### Target Mode: the min_split Reset (Candidate Defect)
+Found 2026-12-15, same case. In `TargetModeClustering.cluster` (the `update_best` block), a merge
+within min_split restarts the best configuration whatever its gap; the intent is that full mode's
+rule (all merges within min_split come first) holds in target mode too. But the test is against the
+grown cluster, not against the configurations it discards. At P95, once growth has absorbed most of
+a tight neighbouring group, the stragglers fall within min_split of the grown cluster, their merges
+count as mandatory, and earlier configurations are discarded although they separated no pair within
+min_split (the stragglers are close to the neighbours, not to the query). With the case's far group
+removed and max-lump 20, P95 lumps (43) while P100 splits (2). The rule came with 0.7.2 (ef2a463);
+0.7.0 split the same input at P95. Full mode does not do this: it merges the neighbours among
+themselves first and keeps both configurations as candidates. A fix changes gaphack-blast results, so
+its downstream callers need to hear of it. Test with a lone query beside a tight group and nothing
+farther, at P95 and P100.
+
+### gaphack-refine: a Shared Distance Cache Can Crash a Run (Bug)
+`PairwiseDistanceStore.save` (`refine_distances.py`) writes `<cache name>.tmp.npz` and then renames
+it over the cache file. The name depends only on the sequences and settings, so two runs on the same
+input that share a `--distance-cache` folder write the same temporary file. The second rename finds it
+gone, and the run fails with `FileNotFoundError`. Seen 2026-12-15 on 2 of 340 parallel runs: once at
+the start (`build_distance_store`), and once at the end of `refine_clusters`, after refinement had
+finished, so that result was lost. Fix: a temporary name unique to the process (`tempfile` in the same
+folder), then `os.replace`; the last writer wins, which is safe because a cache is only reused under
+the same fingerprint. Also consider making a failed save a warning, so a finished result is still
+written.
+
 ### Default Thresholds of the Core Tools
 `gaphack` (both modes) and `gaphack-blast` take min-split and max-lump as whole mismatches at
 the median sequence length since 0.8.0: 6 and 12 on full ITS (0.7.x: fractions 0.005 and 0.02).
@@ -518,6 +571,50 @@ that earlier notes described do not exist in `RefinementConfig`.
 - Only nearby clusters need reconsideration (O(K) via ClusterGraph)
 - Maintains global clustering quality while processing incrementally
 - Would require additional logic for determining when full refinement is needed
+
+### gaphack-blast: Report Every Viable Gap (Pending, Not Decided)
+Proposed 2026-12-15 after a user-reported BLAST page; not implemented, and not yet decided whether
+to adopt. Report every grouping of the query with a viable barcode gap, not only the best one.
+
+**The case**: one specimen (the query, also present as an identical record) about 13 adjusted
+mismatches (about 2%) from a tight group of 41 records, which are at least 99.4% identical among
+themselves; the next group is about 37 mismatches away. Target mode keeps the configuration with
+the widest gap: query alone 2.05%, query plus the 41 3.48%. It lumps whenever max-lump admits the
+first of the 41:
+- 0.7.x lumped (homopolymers of every length normalized: 8 mismatches, inside max_lump 0.02).
+- 0.8.0 splits only because 13 mismatches is past max-lump 12. At max-lump 13 it lumps again.
+- Full mode (`gaphack`, local or global gap) lumps too once max-lump is raised; gaphack-refine
+  splits (its scopes reach only `close` = max-lump, so the far group is out of sight, and the
+  split pass sees an 11-mismatch gap between the parts).
+- A phylogenetic placement elsewhere puts the query as sister to the 41 at about four times the
+  group's own diameter. Distances alone do not decide this; a single answer hides the alternative.
+
+**The idea**: target mode already computes the gap at every step of the query's growth, and the
+clusters along that path nest by construction. Report the viable ones as a list next to the query
+cluster: for each, its size, members, gap at P95 and P100, its largest distance to the query, and
+whether it lies past max-lump. The query cluster stays as it is (the JSON gains a field; the text
+output gains a section), so existing callers are unaffected. This is the query-centred counterpart
+of gaphack-refine's two-level output and of the hierarchical prototype in the fidelity harness
+(relaxed levels useful as annotation of substructure, not as the partition).
+
+**To settle before implementing**:
+1. **What is viable.** Not every positive gap: absorbing an edge member can give a brief small one.
+   Proposed: the peaks of the P95 gap along the growth path, each at least 1 mismatch (the bar
+   gaphack-refine's split pass and merge use).
+2. **How far to look.** At the default max-lump the lump in this case is not on the path at all.
+   Search somewhat beyond max-lump and flag candidates past it, rather than hide them.
+3. **The min_split reset** (see "Target Mode: the min_split Reset" under Technical Debt). It can
+   discard the query-alone configuration on its own. Whether such configurations are viable has to
+   be decided first, or the list would contain candidates the main answer treats as invalid.
+4. **Relation to `--nearest-cluster`**, which already shows the neighbouring group when the query
+   is split, but not the split when the query is lumped.
+
+**Measure before adopting**: on the target-mode pages of the fidelity harness (outside this
+repository), the number of viable candidates per page (one or two is useful, five or more is
+noise), and how often a listed candidate matches the named group when the query cluster misses it.
+
+The same investigation found that results depend on how many records a specimen has: see "Single
+Sequences and Record Count" under Technical Debt.
 
 ### Algorithm Research Opportunities
 
