@@ -11,13 +11,11 @@ from typing import List, Dict, Tuple, Optional, Set, Union
 import numpy as np
 from tqdm import tqdm
 
-from .core import GapCalculator
+from .core import UNDEFINED_GAP, GapCalculator
 from .distance_providers import DistanceProvider
 
-# A configuration's gap is undefined (None) when it has no pairs on one side: the query alone
-# (no pairs within) or every sequence taken in (no pairs between). The metrics a configuration
-# reports when its gap is undefined
-UNDEFINED_GAP = {'gap_size': None, 'gap_exists': False, 'intra_upper': None, 'inter_lower': None}
+# A configuration's gap is undefined (None, metrics UNDEFINED_GAP) when it has no pairs on one
+# side: the query alone (no pairs within) or every sequence taken in (no pairs between)
 
 
 def ranked_gap(gap: Optional[float]) -> float:

@@ -649,7 +649,8 @@ class TestFallbackCut:
             clusters, metadata = self._scope(matrix, fallback_cut=fallback_cut)
             assert clusters == expected and metadata["gap_size"] > 0 and not metadata["fallback_cut"]
 
-    def test_scope_merged_into_one_cluster_stays_whole(self, monkeypatch):
+    @pytest.mark.parametrize("gap_size", [0.0, None])   # None: undefined, since 0.8.1
+    def test_scope_merged_into_one_cluster_stays_whole(self, monkeypatch, gap_size):
         from gaphack import cluster_refinement
         calls = []
 
@@ -659,12 +660,34 @@ class TestFallbackCut:
 
             def cluster(self, matrix, normalization_length=None):
                 everything = list(range(len(matrix)))
-                return [everything], [], {"best_config": {"clusters": [everything], "gap_size": 0.0}}
+                return [everything], [], {"best_config": {"clusters": [everything], "gap_size": gap_size}}
 
         monkeypatch.setattr(cluster_refinement, "HistogramGapClustering", OneCluster)
         clusters, metadata = self._scope(self._line(range(10)), fallback_cut=3)
         assert clusters == [list(range(10))] and not metadata["fallback_cut"]
         assert len(calls) == 1      # the cut, which would split this scope, was never run
+
+    def test_scope_left_as_singletons_is_cut(self, monkeypatch):
+        # gapHACk reports the gap of all singletons as undefined (None): no gap, so the cut runs
+        from gaphack import cluster_refinement
+        calls = []
+
+        class Singletons:
+            def __init__(self, **settings):
+                calls.append(settings)
+
+            def cluster(self, matrix, normalization_length=None):
+                n = len(matrix)
+                if len(calls) == 1:
+                    return [], list(range(n)), {"best_config": {"clusters": [[i] for i in range(n)],
+                                                                "gap_size": None}}
+                return [list(range(n))], [], {"best_config": {"clusters": [list(range(n))],
+                                                              "gap_size": None}}
+
+        monkeypatch.setattr(cluster_refinement, "HistogramGapClustering", Singletons)
+        clusters, metadata = self._scope(self._line(range(10)), fallback_cut=3)
+        assert len(calls) == 2 and metadata["fallback_cut"]
+        assert metadata["gap_size"] == 0.0          # refinement's statistics count it as 0.0
 
     def test_local_gap_is_left_alone(self):
         matrix = self._line(range(10))

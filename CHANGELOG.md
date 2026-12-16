@@ -20,12 +20,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   query with a group 13 mismatches away (43 sequences, no gap) while P100 split it; both now
   give the query's own 2 records. On 5,700 test pages at the default thresholds the choice
   changes on 4 of 11,400 runs (P95 and P100), with no change in agreement with names.
-- **An undefined gap is reported as undefined, not as 0.** A gap needs pairs on both sides:
-  a cluster of the query alone has none within it, and a cluster that takes in every sequence
-  has none between. Target mode (`gaphack --target` and `gaphack-blast`) gave both a gap of
-  0, which reads as a measurement ("the clusters touch"). It now reports `None` in the library
-  and `null` in JSON (`--export-metrics`, `gap_history` and `best_config`). The choice of
-  cluster is unchanged: an undefined gap still competes as 0.
+- **An undefined gap is reported as undefined, not as 0.** A gap needs pairs on both sides.
+  In target mode (`gaphack --target`, `gaphack-blast`) the query alone has none within its
+  cluster, and a cluster that takes in every sequence has none between. In full mode (`gaphack`)
+  a single cluster has none between, and with the global gap a result of only singletons has
+  none within. All of these reported a gap of 0, which reads as a measurement (the clusters
+  touch). They now report `None` in the library and `null` in JSON (`--export-metrics`,
+  `gap_history` and `best_config`, whose per-percentile entries are `null` too). The choice of
+  clusters is unchanged in every tool: an undefined gap still competes as 0. `gaphack-refine`
+  counts it as 0 as before; only the details of the best gap in its checkpoint `state.json`
+  read `null` where they read `0.0`.
 - **`gaphack-blast` reports a barcode gap only if the query cluster was chosen by one.**
   `barcode_gap_found` was `true` whenever the members' identities to the query were all higher
   than those of the non-members. But the cluster is chosen by the gap between all pairs within

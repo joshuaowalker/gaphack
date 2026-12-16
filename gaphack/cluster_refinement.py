@@ -975,7 +975,9 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
                        if thresholds is not None else None)
     if fallback_cutoff is not None and gap_method == 'global':
         best = metadata.get('best_config', {})
-        if best.get('gap_size', 1.0) <= NO_GAP_TOLERANCE and len(best.get('clusters', [])) > 1:
+        best_gap = best.get('gap_size', 1.0)
+        # An undefined gap (None: all singletons) is no gap either
+        if len(best.get('clusters', [])) > 1 and (best_gap is None or best_gap <= NO_GAP_TOLERANCE):
             # With no room between the thresholds, gapHACk is its fast merge run to the cut
             final_clusters, singletons, metadata = HistogramGapClustering(
                 min_split=fallback_cutoff, max_lump=fallback_cutoff,
@@ -1013,8 +1015,11 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
     for group in groups:
         clusters[cluster_id_generator.next_id()] = [scope_headers[index] for index in group]
 
-    # Extract gap size from metadata
+    # Extract gap size from metadata. gapHACk reports an undefined gap (one cluster, or all
+    # singletons) as None; refinement's statistics count it as 0.0, as they always have
     gap_size = metadata.get('best_config', {}).get('gap_size', float('-inf'))
+    if gap_size is None:
+        gap_size = 0.0
 
     logger.debug(f"Classic gapHACk on scope: {len(scope_sequences)} sequences → {len(clusters)} clusters, gap={gap_size:.4f}")
 
@@ -1553,7 +1558,9 @@ def iterative_refinement(
             # gap_metrics can be a dict (global method) or float (total method)
             if gap_metrics and isinstance(gap_metrics, dict):
                 target_key = f'p{target_percentile}'
-                if target_key in gap_metrics:
+                if target_key in gap_metrics and gap_metrics[target_key].get('gap_size') is None:
+                    gap_info_str = "Gap undefined"
+                elif target_key in gap_metrics:
                     intra = gap_metrics[target_key].get('intra_upper', 0.0)
                     inter = gap_metrics[target_key].get('inter_lower', 0.0)
                     gap_info_str = f"Gap {gap_size:.4f} (intra≤{intra:.4f}, inter≥{inter:.4f})"
