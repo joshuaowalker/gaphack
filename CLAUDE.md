@@ -188,17 +188,6 @@ themselves first and keeps both configurations as candidates. A fix changes gaph
 its downstream callers need to hear of it. Test with a lone query beside a tight group and nothing
 farther, at P95 and P100.
 
-### gaphack-refine: a Shared Distance Cache Can Crash a Run (Bug)
-`PairwiseDistanceStore.save` (`refine_distances.py`) writes `<cache name>.tmp.npz` and then renames
-it over the cache file. The name depends only on the sequences and settings, so two runs on the same
-input that share a `--distance-cache` folder write the same temporary file. The second rename finds it
-gone, and the run fails with `FileNotFoundError`. Seen 2026-12-15 on 2 of 340 parallel runs: once at
-the start (`build_distance_store`), and once at the end of `refine_clusters`, after refinement had
-finished, so that result was lost. Fix: a temporary name unique to the process (`tempfile` in the same
-folder), then `os.replace`; the last writer wins, which is safe because a cache is only reused under
-the same fingerprint. Also consider making a failed save a warning, so a finished result is still
-written.
-
 ### Default Thresholds of the Core Tools
 `gaphack` (both modes) and `gaphack-blast` take min-split and max-lump as whole mismatches at
 the median sequence length since 0.8.0: 6 and 12 on full ITS (0.7.x: fractions 0.005 and 0.02).
@@ -388,6 +377,12 @@ field itself, so changing a default here does not change the command: change bot
   `DISTANCE_VERSION` with any change to alignment or scoring in `refine_distances.py`: a cache
   written by development code under the same number loads silently, and that has already
   contaminated baselines once (about 0.4% of distances off by 1-3 mismatches)
+- `PairwiseDistanceStore.save` writes a temporary file named for the process and replaces the
+  cache with it, so runs that share a cache folder do not collide (with one fixed temporary
+  name, runs on the same input failed with `FileNotFoundError`, once after refinement had
+  finished: fixed in 0.8.1). The last to finish wins, which is safe because only the same
+  fingerprint gives the same name. The commands save through `save_or_warn`: a cache that
+  cannot be written is a warning, never the end of a run
 - `refine_acceptance.py`: `hybrid:3` accepts everything for 3 iterations, then only strict
   improvements of the whole-set local gap, which is what makes refinement terminate
 - `cluster_refinement.py::apply_full_gaphack_to_scope_with_metadata`: **fallback cut**. When a

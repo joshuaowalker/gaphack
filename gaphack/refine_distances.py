@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import tempfile
+import uuid
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple, Union
@@ -549,6 +550,10 @@ class PairwiseDistanceStore:
         return Path(directory) / f"refine_distances_{self.fingerprint()[:20]}.npz"
 
     def save(self, directory: Union[str, Path]) -> Path:
+        """Write the cache to ``directory``. Runs on the same input write a cache of the same
+        name, so each writes a temporary file of its own and then replaces the cache with it:
+        the last to finish wins, which is safe because only the same sequences and settings
+        make the same name."""
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
         path = self.cache_path(directory)
@@ -556,14 +561,29 @@ class PairwiseDistanceStore:
         by_row = self.near.by_row if self.near is not None else [np.empty(0, dtype=np.int64)] * self.n_rows
         lengths = np.array([len(x) for x in by_row], dtype=np.int64)
         flat = np.concatenate(by_row) if lengths.sum() else np.empty(0, dtype=np.int64)
-        temporary = path.with_name(path.stem + ".tmp.npz")
-        np.savez(temporary, fingerprint=self.fingerprint(), keys=keys, values=values,
-                 near_flat=flat, near_lengths=lengths, has_near=self.near is not None,
-                 near_radius=self.near_radius if self.near_radius is not None else -1.0,
-                 near_version=NEAR_VERSION, scorer=scorer_versions(),
-                 near_tools=near_search_versions() if self.near is not None else "")
-        temporary.replace(path)
+        temporary = path.with_name(f"{path.stem}.{os.getpid()}-{uuid.uuid4().hex[:12]}.tmp.npz")
+        try:
+            with open(temporary, "xb") as handle:
+                np.savez(handle, fingerprint=self.fingerprint(), keys=keys, values=values,
+                         near_flat=flat, near_lengths=lengths, has_near=self.near is not None,
+                         near_radius=self.near_radius if self.near_radius is not None else -1.0,
+                         near_version=NEAR_VERSION, scorer=scorer_versions(),
+                         near_tools=near_search_versions() if self.near is not None else "")
+            os.replace(temporary, path)
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
         return path
+
+    def save_or_warn(self, directory: Union[str, Path]) -> Optional[Path]:
+        """``save``, but a failure to write is a warning: the cache only saves time, and a run
+        must not fail for it, least of all after its work is done."""
+        try:
+            return self.save(directory)
+        except OSError as e:
+            logger.warning(f"Could not save the pairwise distances in {directory} ({e}). "
+                           f"Going on without saving them.")
+            return None
 
     def load(self, directory: Union[str, Path], radius: Optional[float] = None) -> bool:
         """Load a saved cache if it was made for exactly these sequences and settings, by the
@@ -634,7 +654,7 @@ def build_distance_store(headers: Sequence[str], sequences: Sequence[str], radiu
         raise MissingProgramError(WITHOUT_VSEARCH) from e
     logger.info(f"Near-neighbour lists: {candidates} candidate pairs, {store.computed} aligned")
     if cache_directory is not None:
-        store.save(cache_directory)
+        store.save_or_warn(cache_directory)
     return store
 
 
