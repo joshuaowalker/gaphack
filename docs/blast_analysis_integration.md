@@ -135,7 +135,7 @@ Human-readable report for debugging.
 | `total_sequences` | int | Total input sequences including query |
 | `query_cluster_size` | int | Sequences classified as conspecific (including query) |
 | `barcode_gap_found` | bool | Whether a clear species boundary was detected |
-| `gap_size_percent` | float | Gap magnitude in percentage points (see below) |
+| `gap_size_percent` | float or null | Gap magnitude in percentage points (see below); `null` when it cannot be measured |
 | `medoid_id` | string | ID of the most representative sequence in query cluster |
 | `medoid_index` | int | 0-based index of the medoid |
 | `intra_cluster_identity` | object | Identity distribution within the query cluster |
@@ -258,6 +258,11 @@ gap_size_percent = min(intra_cluster_identity) - max(inter_cluster_identity)
 
 - **Positive gap**: Clear species boundary exists
 - **Zero/negative gap**: No clear boundary; classification is uncertain
+- **`null`**: The gap cannot be measured, because one side has nothing in it: the query is
+  alone in its cluster, or no hit lies outside the cluster. `barcode_gap_found` is then
+  `false`. For a query alone, `nearest_non_member_identity` still gives its distance to the
+  nearest hit. (Before 0.8.1 a query alone reported that distance as its gap, as if its
+  identity to itself, 100%, were the lowest in its cluster, so it always showed a gap.)
 
 Example:
 - Intra-cluster min: 98.5% (most distant conspecific)
