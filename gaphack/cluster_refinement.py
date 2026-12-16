@@ -2083,7 +2083,7 @@ def refine_clusters(
             })
 
         if store is not None and config.distance_cache is not None:
-            store.save(config.distance_cache)
+            store.save_or_warn(config.distance_cache)
     finally:
         if owns_store:
             store.close()

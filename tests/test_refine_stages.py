@@ -284,6 +284,92 @@ class TestPairwiseDistanceStore:
         finally:
             reused.close()
 
+    def test_two_runs_saving_the_same_cache_at_once_both_succeed(self, tmp_path, monkeypatch):
+        """Two runs on the same input write a cache of the same name. With one fixed temporary
+        name, the second run's rename found the file gone and the run failed (FileNotFoundError),
+        sometimes after refinement had finished."""
+        from gaphack import refine_distances
+        seqs = [BASE, mutated(30), mutated(60)]
+        headers = ["a", "b", "c"]
+        first = PairwiseDistanceStore(headers, seqs, workers=1)
+        other = PairwiseDistanceStore(headers[::-1], seqs[::-1], workers=1)
+        savez = np.savez
+        interleaved = []
+
+        def the_other_run_saves_meanwhile(file, **fields):
+            savez(file, **fields)
+            if not interleaved:                 # between this write and its rename
+                interleaved.append(None)
+                interleaved[0] = other.save(tmp_path)
+
+        try:
+            first.submatrix([0, 1, 2])
+            other.submatrix([0, 1, 2])
+            monkeypatch.setattr(refine_distances.np, "savez", the_other_run_saves_meanwhile)
+            path = first.save(tmp_path)
+        finally:
+            first.close()
+            other.close()
+        assert interleaved == [path]
+        assert [p.name for p in tmp_path.iterdir()] == [path.name]   # no temporary file left
+        again = PairwiseDistanceStore(headers, seqs, workers=1)
+        try:
+            assert again.load(tmp_path)
+            again.submatrix([0, 1, 2])
+            assert again.computed == 0
+        finally:
+            again.close()
+
+    def test_a_failed_save_leaves_no_temporary_file(self, tmp_path, monkeypatch):
+        from gaphack import refine_distances
+        store = PairwiseDistanceStore(["a", "b"], [BASE, mutated(30)], workers=1)
+
+        def disk_full(file, **fields):
+            assert list(tmp_path.glob("*.tmp.npz"))
+            raise OSError(28, "No space left on device")
+
+        try:
+            store.submatrix([0, 1])
+            monkeypatch.setattr(refine_distances.np, "savez", disk_full)
+            with pytest.raises(OSError):
+                store.save(tmp_path)
+        finally:
+            store.close()
+        assert list(tmp_path.iterdir()) == []
+
+    def test_a_cache_that_cannot_be_saved_does_not_stop_the_run(self, tmp_path, monkeypatch, caplog):
+        """The cache only saves time. A run that cannot write it warns and goes on: at the end of
+        refine_clusters a failed save lost a finished result."""
+        def cannot_save(self, directory):
+            raise PermissionError(13, "Permission denied", str(directory))
+
+        store = PairwiseDistanceStore(["a", "b"], [BASE, mutated(30)], workers=1)
+        try:
+            monkeypatch.setattr(PairwiseDistanceStore, "save", cannot_save)
+            with caplog.at_level("WARNING", logger="gaphack.refine_distances"):
+                assert store.save_or_warn(tmp_path) is None
+            assert "Permission denied" in caplog.text and str(tmp_path) in caplog.text
+        finally:
+            store.close()
+
+    @pytest.mark.skipif(shutil.which("vsearch") is None, reason="vsearch not installed")
+    def test_building_the_store_goes_on_when_the_cache_cannot_be_saved(self, tmp_path, monkeypatch,
+                                                                       caplog):
+        from gaphack.refine_distances import build_distance_store
+
+        def cannot_save(self, directory):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(PairwiseDistanceStore, "save", cannot_save)
+        with caplog.at_level("WARNING", logger="gaphack.refine_distances"):
+            store = build_distance_store(["a", "b", "c"], [BASE, mutated(30), mutated(60)],
+                                         radius=0.025, cache_directory=tmp_path, workers=1)
+        try:
+            assert store.near is not None
+            assert "No space left on device" in caplog.text
+        finally:
+            store.close()
+
     def test_alignment_workers_keep_no_pair_cache(self, monkeypatch):
         from gaphack import refine_distances
         from gaphack.utils import pair_score_cache

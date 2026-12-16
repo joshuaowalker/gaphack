@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`gaphack-refine` runs that shared a `--distance-cache` folder could fail.** Two runs on the
+  same input write a cache of the same name, and both wrote it through the same temporary file,
+  so the second to finish found that file gone (`FileNotFoundError`). This happened at the
+  start of a run, or at the end, after refinement had finished, and then the result was lost.
+  Each run now writes a temporary file of its own. A cache that cannot be written is a warning,
+  and the run goes on without saving it. With 8 processes saving the same cache 200 times
+  each, 1,116 of 1,600 saves failed before and none after. Results are unchanged.
+
 ### Documentation
 - **README, "Thresholds by Family":** a sweep of the thresholds of `gaphack-refine`, target mode
   and full mode on 85 family and order sets (188,750 ITS sequences), with settings chosen on
