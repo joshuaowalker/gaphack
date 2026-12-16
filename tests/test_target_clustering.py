@@ -285,25 +285,37 @@ class TestTargetModeClustering:
         for i in range(1, len(sizes)):
             assert sizes[i] == sizes[i-1] + 1
 
-def _best_with_mandatory_merges(seed, gap_history, min_split):
-    """Reference rule, computed from the history alone: the widest-gap configuration at or
-    after the last merge within min_split (ties to the larger cluster). Returns None when no
-    merge was within min_split."""
-    last_mandatory = None
-    for position, step in enumerate(gap_history):
-        if step['merge_distance'] <= min_split:
-            last_mandatory = position
-    if last_mandatory is None:
-        return None
-    best = last_mandatory
-    for position in range(last_mandatory, len(gap_history)):
-        if ranked_gap(gap_history[position]['gap_size']) >= ranked_gap(gap_history[best]['gap_size']):
-            best = position
-    return set(seed) | {step['merged_sequence'] for step in gap_history[:best + 1]}
+def _reference_choice(seed, gap_history, min_split):
+    """Reference rule, computed from the history alone: the widest-gap configuration (ties to
+    the larger) among those not followed directly by a merge within min_split. The seed alone
+    is configuration 0, with an undefined gap when it is one sequence."""
+    gaps = [None] + [step['gap_size'] for step in gap_history]
+    last = len(gap_history)
+    candidates = [k for k in range(last + 1)
+                  if k == last or gap_history[k]['merge_distance'] > min_split]
+    best = max(candidates, key=lambda k: (ranked_gap(gaps[k]), k))
+    return set(seed) | {step['merged_sequence'] for step in gap_history[:best]}
+
+
+def _rule_until_0_8_1(seed, gap_history, min_split):
+    """The rule of 0.7.2 to 0.8.0: the widest gap at or after the last merge within min_split."""
+    gaps = [None] + [step['gap_size'] for step in gap_history]
+    last = max([k + 1 for k, step in enumerate(gap_history) if step['merge_distance'] <= min_split],
+               default=0)
+    best = max(range(last, len(gaps)), key=lambda k: (ranked_gap(gaps[k]), k))
+    return set(seed) | {step['merged_sequence'] for step in gap_history[:best]}
+
+
+def _nothing_within_min_split_outside(distance_matrix, cluster, percentile, min_split):
+    """No sequence outside the cluster is within min_split of it, by the linkage of growth."""
+    members = sorted(cluster)
+    return all(np.percentile(distance_matrix[i, members], percentile) > min_split
+               for i in range(len(distance_matrix)) if i not in cluster)
 
 
 class TestMandatoryMerges:
-    """Merges within min_split are mandatory: the chosen cluster always includes them."""
+    """Sequences within min_split always belong together: the chosen cluster leaves none of
+    them outside."""
 
     @staticmethod
     def _sequences(n):
@@ -346,14 +358,49 @@ class TestMandatoryMerges:
         assert sorted(cluster) == [0, 1]
         assert remaining == [2]
 
+    @pytest.mark.parametrize("percentile", [95, 100])
+    def test_stragglers_of_a_neighbouring_group_do_not_discard_the_query(self, percentile):
+        """A query and its identical twin 12-13 mismatches from a tight group of 41, nothing
+        farther, max-lump 20. Once most of the group has joined, the last members fall within
+        min_split of the grown cluster at P95, though they are 13 from the query. Until 0.8.1
+        those merges discarded every earlier configuration, so P95 lumped all 43 (with an
+        undefined gap) while P100 split. Leaving the group out leaves nothing within min_split
+        of the query outside, so it stays a candidate, and its gap wins."""
+        L = 631.0
+        rng = np.random.default_rng(15)
+        n = 43
+        within = rng.integers(0, 5, size=(n, n)).astype(float)
+        matrix = np.triu(within, 1) + np.triu(within, 1).T
+        matrix[0:2, :] = 13.0
+        matrix[:, 0:2] = 13.0
+        matrix[0:2, 2] = 12.0
+        matrix[2, 0:2] = 12.0
+        matrix[0, 1] = matrix[1, 0] = 0.0
+        np.fill_diagonal(matrix, 0.0)
+        matrix /= L
+        min_split, max_lump = (6 + 1e-6) / L, (20 + 1e-6) / L
+        clustering = TargetModeClustering(min_split=min_split, max_lump=max_lump,
+                                          target_percentile=percentile, show_progress=False)
+        cluster, _, metrics = clustering.cluster(PrecomputedDistanceProvider(matrix), [0],
+                                                 self._sequences(n))
+        history = metrics['gap_history']
+        assert sorted(cluster) == [0, 1]
+        assert metrics['best_config']['gap_size'] > 0
+        assert _nothing_within_min_split_outside(matrix, set(cluster), percentile, min_split)
+        late_mandatory = [s for s in history[2:] if s['merge_distance'] <= min_split]
+        if percentile == 95:
+            assert late_mandatory                    # the stragglers
+            assert len(_rule_until_0_8_1([0], history, min_split)) == n
+        else:
+            assert not late_mandatory
+
     def test_random_matrices_match_reference_rule(self):
         """On random clustered data (percentile linkage, so merges within min_split can
-        follow wider ones), the result is the reference rule's, and always contains every
-        sequence merged within min_split."""
+        follow wider ones), the result is the reference rule's, and no sequence within
+        min_split of the result is left outside it."""
         rng = np.random.default_rng(20261119)
         min_split, max_lump = 0.005, 0.02
         differs_from_gap_only = 0
-        checked = 0
         for _ in range(300):
             n = int(rng.integers(8, 30))
             centers = rng.normal(0.0, 0.012, size=(int(rng.integers(1, 4)), 2))
@@ -366,24 +413,16 @@ class TestMandatoryMerges:
                 PrecomputedDistanceProvider(distance_matrix), [0], self._sequences(n))
             history = metrics['gap_history']
 
-            mandatory = {step['merged_sequence'] for step in history
-                         if step['merge_distance'] <= min_split}
-            assert mandatory <= set(cluster)
+            assert set(cluster) == _reference_choice([0], history, min_split)
+            assert _nothing_within_min_split_outside(distance_matrix, set(cluster), percentile, min_split)
 
-            expected = _best_with_mandatory_merges([0], history, min_split)
-            if expected is None:
-                continue
-            checked += 1
-            assert set(cluster) == expected
-
-            # Gap-only choice (the pre-0.7.2 rule), to confirm the data exercises the fix
-            gaps = [0.0] + [ranked_gap(step['gap_size']) for step in history]
+            # Gap-only choice (the pre-0.7.2 rule), to confirm the data exercises the rule
+            gaps = [ranked_gap(None)] + [ranked_gap(step['gap_size']) for step in history]
             best = max(range(len(gaps)), key=lambda i: (gaps[i], i))
-            if best < len(history) and best <= max(i for i, s in enumerate(history)
-                                                    if s['merge_distance'] <= min_split):
+            gap_only = {0} | {step['merged_sequence'] for step in history[:best]}
+            if gap_only != set(cluster):
                 differs_from_gap_only += 1
 
-        assert checked > 100
         assert differs_from_gap_only > 0
 
 

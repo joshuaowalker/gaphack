@@ -314,9 +314,12 @@ A sequence is classified as `in_query_cluster: true` if:
 2. Adding it doesn't destroy the barcode gap
 
 The algorithm explores all possible merges up to `max_lump` and returns the configuration
-with the best gap among those that include every merge made within `min_split`:
-sequences that close always join the cluster, even when leaving one out would give a
-wider gap.
+with the best gap among those that leave no sequence within `min_split` of the cluster
+outside it: sequences that close always join the cluster, even when leaving one out would
+give a wider gap. (From 0.7.2 to 0.8.0 every configuration before the last merge within
+`min_split` was excluded. With percentile linkage, the last members of a large
+neighbouring group can fall within `min_split` of the grown cluster while far from the
+query, so that rule could throw away a query cluster that left nothing close outside.)
 
 ## Algorithm Parameters
 

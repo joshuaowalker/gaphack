@@ -7,7 +7,6 @@ gap-optimized clustering since it reduces to complete linkage with gap evaluatio
 """
 
 import logging
-import copy
 from typing import List, Dict, Tuple, Optional, Set, Union
 import numpy as np
 from tqdm import tqdm
@@ -86,8 +85,10 @@ class TargetModeClustering:
         
         The cluster grows one sequence at a time, closest first, until the closest
         remaining sequence is farther than max_lump. The result is the configuration with
-        the widest gap among those that include every merge made within min_split (ties
-        go to the larger cluster).
+        the widest gap (ties to the larger cluster) among those that leave no sequence within
+        min_split outside: a configuration is not a candidate when the merge that follows it
+        is within min_split. Until 0.8.1 every configuration before the last such merge was
+        excluded, including some that left nothing within min_split outside.
 
         Returns:
             Tuple of (target_cluster, remaining_sequences, clustering_history) where:
@@ -125,53 +126,60 @@ class TargetModeClustering:
         # Note: we don't need to ensure all pairwise distances in target cluster are precomputed
         # since target clustering uses lazy distance calculation and gets distances on-demand
         
-        # Track best configuration
-        best_config = {
-            'target_cluster': copy.deepcopy(target_cluster),
-            'gap_size': -1,
-            'merge_distance': 0,
-            'gap_percentile': self.target_percentile,
-            'gap_metrics': None
-        }
-        
         # Initialize gap calculation (we'll create DistanceCache on-demand when needed)
         gap_calculator = GapCalculator(self.target_percentile)
-        
+
+        # Configurations along the growth path, as the number of merges after the seeds. A
+        # configuration is a candidate unless the merge that follows it is within min_split:
+        # growth always takes the closest remaining sequence, so that merge is the nearest
+        # sequence left outside, and sequences within min_split always belong together. Full
+        # gapHACk gives the same guarantee by making every merge within min_split first. So
+        # each configuration waits (``pending``) until the next merge is known, or growth ends.
+        # Among the candidates the widest gap wins, ties to the larger cluster.
+        order: List[int] = []
+        best_config = None
+
+        def configuration(merges, gap, merge_distance, metrics):
+            return {'merges': merges, 'gap_size': gap, 'merge_distance': merge_distance,
+                    'gap_metrics': metrics}
+
+        def consider(candidate):
+            nonlocal best_config
+            # Candidates come in growth order, so a tie goes to the later, larger one
+            if best_config is None or ranked_gap(candidate['gap_size']) >= ranked_gap(best_config['gap_size']):
+                best_config = candidate
+                self.logger.debug(f"New best configuration: gap={shown_gap(candidate['gap_size'])}, "
+                                  f"cluster_size={len(target_indices) + candidate['merges']}")
+
+        def shown_best():
+            return "none yet" if best_config is None else shown_gap(best_config['gap_size'])
+
         # Calculate initial gap
         initial_gap_metrics = self._calculate_target_gap_metrics(
             target_cluster, remaining, provider, gap_calculator
         )
         current_gap = initial_gap_metrics[f'p{self.target_percentile}']['gap_size']
-        
-        # Update best config with initial state (prefer larger clusters when gaps are equal)
-        if ranked_gap(current_gap) > best_config['gap_size']:
-            best_config = {
-                'target_cluster': copy.deepcopy(target_cluster),
-                'gap_size': current_gap,
-                'merge_distance': 0.0,
-                'gap_percentile': self.target_percentile,
-                'gap_metrics': initial_gap_metrics
-            }
-        
+        pending = configuration(0, current_gap, 0.0, initial_gap_metrics)
+
         self.logger.debug(f"Target mode clustering: initial cluster size {len(target_cluster)}, "
                         f"remaining {len(remaining)} sequences")
-        
+
         gap_history = []
         step = 0
-        
+
         # Create progress bar for merging phase
         pbar = None
         if self.show_progress:
-            pbar = tqdm(total=len(remaining), 
-                       desc="Target clustering", 
+            pbar = tqdm(total=len(remaining),
+                       desc="Target clustering",
                        unit=" merges")
             pbar.set_postfix({
                 "target_size": len(target_cluster),
                 "remaining": len(remaining),
                 "gap": shown_gap(current_gap),
-                "best": shown_gap(best_config['gap_size'])
+                "best": shown_best()
             })
-        
+
         # Main clustering loop: grow target cluster by adding closest sequences
         try:
             while remaining:
@@ -190,15 +198,19 @@ class TargetModeClustering:
 
                 if closest_distance <= self.min_split:
                     merge_reason = f"mandatory (distance {closest_distance:.4f} <= min_split {self.min_split})"
+                    self.logger.debug(f"Not a candidate: the configuration of {len(target_cluster)} "
+                                      f"sequences leaves out a sequence within min_split")
                 else:
                     merge_reason = f"gap-optimized exploration (distance {closest_distance:.4f} between min_split {self.min_split} and max_lump {self.max_lump})"
+                    consider(pending)
 
                 self.logger.debug(f"Merge decision for distance {closest_distance:.4f}: {merge_reason}")
 
                 # Add sequence to target cluster
                 target_cluster.add(closest_seq)
                 remaining.remove(closest_seq)
-                
+                order.append(closest_seq)
+
                 # Calculate gap for this configuration
                 if remaining:  # Only calculate gap if there are still remaining sequences
                     gap_metrics = self._calculate_target_gap_metrics(
@@ -213,7 +225,7 @@ class TargetModeClustering:
                     # No remaining sequences - gap is undefined
                     gap_metrics = {f'p{p}': dict(UNDEFINED_GAP) for p in (self.target_percentile, 100, 95, 90)}
                     current_gap = None
-                
+
                 # Record history
                 gap_history.append({
                     'step': step,
@@ -225,36 +237,10 @@ class TargetModeClustering:
                     'merged_sequence': int(closest_seq),
                     'merge_reason': merge_reason
                 })
-                
-                # Track best configuration (prefer larger clusters when gaps are equal).
-                # A merge within min_split is mandatory: sequences that close always belong
-                # together, so no configuration that leaves this sequence out may be chosen.
-                # The best configuration therefore restarts here, whatever its gap; only this
-                # and later configurations remain candidates. Full gapHACk gets the same
-                # effect by finishing all merges within min_split before it tracks gaps.
-                update_best = False
-                current, best = ranked_gap(current_gap), ranked_gap(best_config['gap_size'])
-                if closest_distance <= self.min_split:
-                    update_best = True
-                elif current > best:
-                    # Strictly better gap
-                    update_best = True
-                elif current == best and len(target_cluster) > len(best_config['target_cluster']):
-                    # Same gap but larger cluster (tie-breaking)
-                    update_best = True
+                pending = configuration(len(order), current_gap, float(closest_distance), gap_metrics)
 
-                if update_best:
-                    best_config = {
-                        'target_cluster': copy.deepcopy(target_cluster),
-                        'gap_size': current_gap,
-                        'merge_distance': float(closest_distance),
-                        'gap_percentile': self.target_percentile,
-                        'gap_metrics': gap_metrics
-                    }
-                    self.logger.debug(f"New best configuration: gap={shown_gap(current_gap)}, cluster_size={len(target_cluster)}")
-                
                 step += 1
-                
+
                 # Update progress bar
                 if pbar:
                     pbar.update(1)
@@ -262,37 +248,38 @@ class TargetModeClustering:
                         "target_size": len(target_cluster),
                         "remaining": len(remaining),
                         "gap": shown_gap(current_gap),
-                        "best": shown_gap(best_config['gap_size'])
+                        "best": shown_best()
                     })
-        
+
         finally:
             if pbar:
                 pbar.close()
-        
+
+        # Growth has ended: nothing within min_split of the last configuration is left outside
+        consider(pending)
+        chosen = set(target_indices) | set(order[:best_config['merges']])
+
         # Report results
-        final_target_size = len(best_config['target_cluster'])
-        final_remaining = n - final_target_size
-        
         self.logger.debug(f"Target clustering complete. Best gap: {shown_gap(best_config['gap_size'])}")
-        self.logger.debug(f"Final target cluster: {final_target_size} sequences, "
-                        f"remaining: {final_remaining} sequences")
-        
+        self.logger.debug(f"Final target cluster: {len(chosen)} sequences, "
+                        f"remaining: {n - len(chosen)} sequences")
+
         # Convert to lists for return
-        final_target_cluster = list(best_config['target_cluster'])
-        final_remaining_sequences = [i for i in range(n) if i not in best_config['target_cluster']]
-        
+        final_target_cluster = list(chosen)
+        final_remaining_sequences = [i for i in range(n) if i not in chosen]
+
         return final_target_cluster, final_remaining_sequences, {
             'best_config': {
                 'target_cluster': final_target_cluster,
                 # None when the chosen configuration's gap is undefined (see UNDEFINED_GAP)
                 'gap_size': None if best_config['gap_size'] is None else float(best_config['gap_size']),
                 'merge_distance': float(best_config['merge_distance']),
-                'gap_percentile': int(best_config['gap_percentile']),
+                'gap_percentile': int(self.target_percentile),
                 'gap_metrics': best_config['gap_metrics']
             },
             'gap_history': gap_history
         }
-    
+
     def _find_closest_to_target(self, target_cluster: Set[int], remaining: Set[int],
                                distance_provider: DistanceProvider) -> Tuple[int, float]:
         """
