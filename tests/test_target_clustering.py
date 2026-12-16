@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 import tempfile
 from pathlib import Path
 
-from gaphack.target_clustering import TargetModeClustering
+from gaphack.target_clustering import TargetModeClustering, ranked_gap
 from gaphack.distance_providers import PrecomputedDistanceProvider
 
 
@@ -297,7 +297,7 @@ def _best_with_mandatory_merges(seed, gap_history, min_split):
         return None
     best = last_mandatory
     for position in range(last_mandatory, len(gap_history)):
-        if gap_history[position]['gap_size'] >= gap_history[best]['gap_size']:
+        if ranked_gap(gap_history[position]['gap_size']) >= ranked_gap(gap_history[best]['gap_size']):
             best = position
     return set(seed) | {step['merged_sequence'] for step in gap_history[:best + 1]}
 
@@ -377,7 +377,7 @@ class TestMandatoryMerges:
             assert set(cluster) == expected
 
             # Gap-only choice (the pre-0.7.2 rule), to confirm the data exercises the fix
-            gaps = [0.0] + [step['gap_size'] for step in history]
+            gaps = [0.0] + [ranked_gap(step['gap_size']) for step in history]
             best = max(range(len(gaps)), key=lambda i: (gaps[i], i))
             if best < len(history) and best <= max(i for i, s in enumerate(history)
                                                     if s['merge_distance'] <= min_split):
@@ -385,3 +385,57 @@ class TestMandatoryMerges:
 
         assert checked > 100
         assert differs_from_gap_only > 0
+
+
+class TestUndefinedGap:
+    """A configuration with no pairs on one side (the query alone, or every sequence taken in)
+    has no gap: it is reported as None. It still competes as 0, as in 0.8.0, until the choice
+    on pages without a barcode gap is settled."""
+
+    @staticmethod
+    def _line(positions, length=600.0):
+        x = np.array(positions, dtype=float)
+        return np.abs(x[:, None] - x[None, :]) / length
+
+    @staticmethod
+    def _cluster(matrix, percentile=95):
+        clustering = TargetModeClustering(min_split=(6 + 1e-6) / 600, max_lump=(12 + 1e-6) / 600,
+                                          target_percentile=percentile, show_progress=False)
+        return clustering.cluster(PrecomputedDistanceProvider(matrix), [0])
+
+    @pytest.mark.parametrize("percentile", [95, 100])
+    def test_everything_taken_in(self, percentile):
+        # A smear within max-lump of the query: every gap is negative until nothing is left
+        cluster, remaining, metrics = self._cluster(self._line([0, 7, 8, 9, 10, 11]), percentile)
+        assert sorted(cluster) == list(range(6)) and remaining == []
+        assert metrics['best_config']['gap_size'] is None
+        last = metrics['gap_history'][-1]
+        assert last['gap_size'] is None and last['gap_exists'] is False
+        assert all(step['gap_size'] < 0 for step in metrics['gap_history'][:-1])
+        assert all(v['gap_size'] is None and v['intra_upper'] is None and v['inter_lower'] is None
+                   for v in metrics['best_config']['gap_metrics'].values())
+
+    @pytest.mark.parametrize("percentile", [95, 100])
+    def test_query_alone(self, percentile):
+        # The same smear continuing past max-lump: the query alone still wins over the
+        # negative gaps, and its gap is undefined
+        cluster, _, metrics = self._cluster(self._line([0] + list(range(7, 31))), percentile)
+        assert cluster == [0]
+        assert metrics['best_config']['gap_size'] is None
+        assert all(step['gap_size'] is not None and step['gap_size'] < 0
+                   for step in metrics['gap_history'])
+
+    def test_a_measured_gap_is_a_number(self):
+        cluster, _, metrics = self._cluster(self._line([0, 2, 30]), percentile=100)
+        assert sorted(cluster) == [0, 1]
+        assert metrics['best_config']['gap_size'] == pytest.approx((28 - 2) / 600)
+
+    def test_ranked_gap(self):
+        assert ranked_gap(None) == 0.0 and ranked_gap(-0.01) == -0.01 and ranked_gap(0.02) == 0.02
+
+    def test_metrics_export_writes_null(self, tmp_path):
+        import json
+        _, _, metrics = self._cluster(self._line([0, 7, 8, 9, 10, 11]))
+        text = json.dumps(metrics)
+        assert "NaN" not in text
+        assert json.loads(text)['best_config']['gap_size'] is None

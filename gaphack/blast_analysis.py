@@ -174,7 +174,9 @@ class BlastAnalysisResult:
     total_sequences: int
     query_cluster_size: int
     barcode_gap_found: bool
-    gap_size_percent: Optional[float]  # Gap size as percentage
+    # Gap size as percentage; None when undefined: the query alone in its cluster, or no
+    # sequence outside it
+    gap_size_percent: Optional[float]
 
     # Query cluster medoid (most representative sequence)
     medoid_id: Optional[str]  # Header of the medoid sequence
@@ -904,8 +906,9 @@ class BlastAnalyzer:
             }
             intra_min = intra_stats["min"]
         else:
+            # The query alone: nothing within its cluster to measure, so no gap either
             intra_stats = {"min": None, "p5": None, "median": None, "p95": None, "max": None}
-            intra_min = 100.0  # Default to 100% if no intra-cluster sequences
+            intra_min = None
 
         # Compute nearest identity outside query cluster (highest identity = closest)
         if inter_identities:
@@ -1083,6 +1086,8 @@ def format_text_output(result: BlastAnalysisResult) -> str:
 
     if result.gap_size_percent is not None:
         lines.append(f"Gap size: {result.gap_size_percent:.2f}%")
+    else:
+        lines.append("Gap size: N/A")
 
     if result.nearest_non_member_identity is not None:
         lines.append(f"Nearest outside cluster: {result.nearest_non_member_identity:.2f}%")

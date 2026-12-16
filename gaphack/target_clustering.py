@@ -15,6 +15,22 @@ from tqdm import tqdm
 from .core import GapCalculator
 from .distance_providers import DistanceProvider
 
+# A configuration's gap is undefined (None) when it has no pairs on one side: the query alone
+# (no pairs within) or every sequence taken in (no pairs between). The metrics a configuration
+# reports when its gap is undefined
+UNDEFINED_GAP = {'gap_size': None, 'gap_exists': False, 'intra_upper': None, 'inter_lower': None}
+
+
+def ranked_gap(gap: Optional[float]) -> float:
+    """The value a gap competes with when configurations are compared. An undefined gap
+    competes as 0: above any negative gap, below any positive one. That is the rule of 0.8.0
+    and earlier, kept until the choice on pages without a barcode gap is settled."""
+    return 0.0 if gap is None else gap
+
+
+def shown_gap(gap: Optional[float]) -> str:
+    return "undefined" if gap is None else f"{gap:.4f}"
+
 
 class TargetModeClustering:
     """
@@ -128,10 +144,10 @@ class TargetModeClustering:
         current_gap = initial_gap_metrics[f'p{self.target_percentile}']['gap_size']
         
         # Update best config with initial state (prefer larger clusters when gaps are equal)
-        if current_gap > best_config['gap_size'] or (current_gap == best_config['gap_size'] and len(target_cluster) > len(best_config['target_cluster'])):
+        if ranked_gap(current_gap) > best_config['gap_size']:
             best_config = {
                 'target_cluster': copy.deepcopy(target_cluster),
-                'gap_size': float(current_gap),
+                'gap_size': current_gap,
                 'merge_distance': 0.0,
                 'gap_percentile': self.target_percentile,
                 'gap_metrics': initial_gap_metrics
@@ -152,8 +168,8 @@ class TargetModeClustering:
             pbar.set_postfix({
                 "target_size": len(target_cluster),
                 "remaining": len(remaining),
-                "gap": f"{current_gap:.4f}",
-                "best": f"{best_config['gap_size']:.4f}"
+                "gap": shown_gap(current_gap),
+                "best": shown_gap(best_config['gap_size'])
             })
         
         # Main clustering loop: grow target cluster by adding closest sequences
@@ -190,12 +206,13 @@ class TargetModeClustering:
                     )
                     current_gap = gap_metrics[f'p{self.target_percentile}']['gap_size']
                     gap_data = gap_metrics[f'p{self.target_percentile}']
-                    self.logger.debug(f"Gap: {current_gap:.4f} (intra_p{self.target_percentile}={gap_data['intra_upper']:.4f}, "
-                                    f"inter_p{100-self.target_percentile}={gap_data['inter_lower']:.4f})")
+                    if current_gap is not None:
+                        self.logger.debug(f"Gap: {current_gap:.4f} (intra_p{self.target_percentile}={gap_data['intra_upper']:.4f}, "
+                                        f"inter_p{100-self.target_percentile}={gap_data['inter_lower']:.4f})")
                 else:
                     # No remaining sequences - gap is undefined
-                    gap_metrics = None
-                    current_gap = 0.0
+                    gap_metrics = {f'p{p}': dict(UNDEFINED_GAP) for p in (self.target_percentile, 100, 95, 90)}
+                    current_gap = None
                 
                 # Record history
                 gap_history.append({
@@ -203,8 +220,8 @@ class TargetModeClustering:
                     'target_cluster_size': len(target_cluster),
                     'remaining_count': len(remaining),
                     'merge_distance': float(closest_distance),
-                    'gap_size': float(current_gap),
-                    'gap_exists': bool(current_gap > 0) if gap_metrics else False,
+                    'gap_size': None if current_gap is None else float(current_gap),
+                    'gap_exists': current_gap is not None and current_gap > 0,
                     'merged_sequence': int(closest_seq),
                     'merge_reason': merge_reason
                 })
@@ -216,24 +233,25 @@ class TargetModeClustering:
                 # and later configurations remain candidates. Full gapHACk gets the same
                 # effect by finishing all merges within min_split before it tracks gaps.
                 update_best = False
+                current, best = ranked_gap(current_gap), ranked_gap(best_config['gap_size'])
                 if closest_distance <= self.min_split:
                     update_best = True
-                elif current_gap > best_config['gap_size']:
+                elif current > best:
                     # Strictly better gap
                     update_best = True
-                elif current_gap == best_config['gap_size'] and len(target_cluster) > len(best_config['target_cluster']):
+                elif current == best and len(target_cluster) > len(best_config['target_cluster']):
                     # Same gap but larger cluster (tie-breaking)
                     update_best = True
 
                 if update_best:
                     best_config = {
                         'target_cluster': copy.deepcopy(target_cluster),
-                        'gap_size': float(current_gap),
+                        'gap_size': current_gap,
                         'merge_distance': float(closest_distance),
                         'gap_percentile': self.target_percentile,
                         'gap_metrics': gap_metrics
                     }
-                    self.logger.debug(f"New best configuration: gap={current_gap:.4f}, cluster_size={len(target_cluster)}")
+                    self.logger.debug(f"New best configuration: gap={shown_gap(current_gap)}, cluster_size={len(target_cluster)}")
                 
                 step += 1
                 
@@ -243,8 +261,8 @@ class TargetModeClustering:
                     pbar.set_postfix({
                         "target_size": len(target_cluster),
                         "remaining": len(remaining),
-                        "gap": f"{current_gap:.4f}",
-                        "best": f"{best_config['gap_size']:.4f}"
+                        "gap": shown_gap(current_gap),
+                        "best": shown_gap(best_config['gap_size'])
                     })
         
         finally:
@@ -255,7 +273,7 @@ class TargetModeClustering:
         final_target_size = len(best_config['target_cluster'])
         final_remaining = n - final_target_size
         
-        self.logger.debug(f"Target clustering complete. Best gap: {best_config['gap_size']:.4f}")
+        self.logger.debug(f"Target clustering complete. Best gap: {shown_gap(best_config['gap_size'])}")
         self.logger.debug(f"Final target cluster: {final_target_size} sequences, "
                         f"remaining: {final_remaining} sequences")
         
@@ -266,7 +284,8 @@ class TargetModeClustering:
         return final_target_cluster, final_remaining_sequences, {
             'best_config': {
                 'target_cluster': final_target_cluster,
-                'gap_size': float(best_config['gap_size']),
+                # None when the chosen configuration's gap is undefined (see UNDEFINED_GAP)
+                'gap_size': None if best_config['gap_size'] is None else float(best_config['gap_size']),
                 'merge_distance': float(best_config['merge_distance']),
                 'gap_percentile': int(best_config['gap_percentile']),
                 'gap_metrics': best_config['gap_metrics']
@@ -324,12 +343,7 @@ class TargetModeClustering:
         """
         if not remaining:
             # No remaining sequences - gap is undefined
-            return {
-                f'p{self.target_percentile}': {'gap_size': 0.0, 'gap_exists': False, 'intra_upper': 0.0, 'inter_lower': 0.0},
-                'p100': {'gap_size': 0.0, 'gap_exists': False, 'intra_upper': 0.0, 'inter_lower': 0.0},
-                'p95': {'gap_size': 0.0, 'gap_exists': False, 'intra_upper': 0.0, 'inter_lower': 0.0},
-                'p90': {'gap_size': 0.0, 'gap_exists': False, 'intra_upper': 0.0, 'inter_lower': 0.0}
-            }
+            return {f'p{p}': dict(UNDEFINED_GAP) for p in (self.target_percentile, 100, 95, 90)}
 
         # Get intra-cluster distances (within target cluster)
         intra_distances = []
@@ -365,12 +379,8 @@ class TargetModeClustering:
 
         # Handle edge cases where we don't have enough distances
         if not sorted_intra or not sorted_inter:
-            # For single sequence clusters or no remaining sequences, return zero gaps
-            default_metrics = {'gap_size': 0.0, 'gap_exists': False, 'intra_upper': 0.0, 'inter_lower': 0.0}
-            percentiles = [100, 95, 90, self.target_percentile]
-            result = {}
-            for p in percentiles:
-                result[f'p{p}'] = default_metrics.copy()
+            # A single-sequence cluster, or no remaining sequences: the gap is undefined
+            result = {f'p{p}': dict(UNDEFINED_GAP) for p in (100, 95, 90, self.target_percentile)}
         else:
             # Calculate gap metrics at different percentiles
             percentiles = [100, 95, 90, self.target_percentile]

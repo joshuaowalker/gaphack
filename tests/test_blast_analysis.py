@@ -195,7 +195,14 @@ class TestBlastAnalyzer:
         assert result.query_id == "query"
         assert result.total_sequences == 2
         assert result.query_cluster_size == 1
-        assert result.barcode_gap_found is True
+        # The query alone has nothing within its cluster to measure, so no gap: the distance
+        # to the nearest hit is reported on its own. Before 0.8.1 the query's identity to
+        # itself (100%) stood in, and this reported a gap of 15%
+        assert result.barcode_gap_found is False
+        assert result.gap_size_percent is None
+        assert result.nearest_non_member_identity == pytest.approx(85.0)
+        assert result.to_dict()["summary"]["gap_size_percent"] is None
+        assert "Gap size: N/A" in format_text_output(result)
         assert result.sequences[0].in_query_cluster is True
         assert result.sequences[1].in_query_cluster is False
 

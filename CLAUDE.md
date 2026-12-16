@@ -151,9 +151,9 @@ Found 2026-12-15 on the BLAST-page case described under "gaphack-blast: Report E
 (Future Work). A single sequence has no pairs inside, so its width is undefined, and each tool fills
 that hole with its own convention. Two identical records have a measured width of 0 and escape every
 convention. So a result can change with whether a specimen appears as one record or as two.
-- **Target mode** (gaphack-blast, `gaphack --target`): `_calculate_target_gap_metrics` gives a lone
-  query a gap of 0, and `cluster` breaks ties toward the larger cluster, so the query alone can never
-  win on gap. On the case with its far group removed (P100, max-lump 20): one record lumps (42), two
+- **Target mode** (gaphack-blast, `gaphack --target`): a lone query's gap is undefined and competes
+  as 0 (see "Undefined Gaps"), and `cluster` breaks ties toward the larger cluster, so the query alone
+  can never win on gap. On the case with its far group removed (P100, max-lump 20): one record lumps (42), two
   identical records split (2). On the 5,700 harness pages this convention decided only 2 pages.
 - **Percentile weighting, the larger effect** (target mode at P95): an identical copy of the query
   doubles its weight in the P95 linkage and in the gap's percentiles. It changes the query cluster on
@@ -187,6 +187,30 @@ removed and max-lump 20, P95 lumps (43) while P100 splits (2). The rule came wit
 themselves first and keeps both configurations as candidates. A fix changes gaphack-blast results, so
 its downstream callers need to hear of it. Test with a lone query beside a tight group and nothing
 farther, at P95 and P100.
+
+### Undefined Gaps (Target Mode Done, Full Mode Not Yet)
+A gap needs pairs on both sides. The query alone has none within; a configuration that takes in every
+sequence has none between. Target mode used to give both a gap of 0, which reads as "the clusters
+touch" (a real value: on whole-mismatch distances a measured gap of exactly 0 is common).
+- **Since 0.8.1 target mode reports `None`** (`target_clustering.UNDEFINED_GAP`, in `gap_history`,
+  `best_config` and its `gap_metrics`), and gaphack-blast reports no gap for a query alone (it used
+  the query's 100% identity to itself as the cluster's lowest, so a lone query always "had a gap").
+  Use `None`, never NaN: `json.dump` writes NaN as a bare `NaN`, which is not JSON, and NaN
+  comparisons are silently false where `None` fails loudly.
+- **The choice is unchanged so far**: `ranked_gap` lets an undefined gap compete as 0. That rule is
+  arbitrary on pages where no configuration has a positive gap: the query alone wins over every
+  negative gap if growth stops at max-lump with sequences left, everything wins (tie to the larger)
+  if growth takes in every sequence, and if a merge within min_split has discarded the query alone,
+  the least negative gap wins, in effect a cut at min_split. Which of these a page gets depends on
+  whether the query has a relative within min_split and on what lies beyond max-lump. Candidate
+  rule (the maintainer's preference, to be measured): with no positive gap, take everything within
+  max-lump and report no gap.
+- **Full mode still uses 0.0** for one cluster (no pairs between) and, with the global gap, for all
+  singletons (no pairs within): the empty metrics of `GapCalculator`, `len(clusters) <= 1` in the
+  local gap, and `json_safe_config` in `core.py`. gaphack-refine reads the value: the fallback-cut
+  test in `apply_full_gaphack_to_scope_with_metadata` (all singletons must keep triggering the cut),
+  the scope debug line and the iteration statistics. Convert it at the output boundary and check
+  that gaphack-refine's results do not change.
 
 ### Default Thresholds of the Core Tools
 `gaphack` (both modes) and `gaphack-blast` take min-split and max-lump as whole mismatches at

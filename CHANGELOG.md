@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **An undefined gap is reported as undefined, not as 0.** A gap needs pairs on both sides:
+  a cluster of the query alone has none within it, and a cluster that takes in every sequence
+  has none between. Target mode (`gaphack --target` and `gaphack-blast`) gave both a gap of
+  0, which reads as a measurement ("the clusters touch"). It now reports `None` in the library
+  and `null` in JSON (`--export-metrics`, `gap_history` and `best_config`). The choice of
+  cluster is unchanged: an undefined gap still competes as 0.
+- **`gaphack-blast` no longer reports a gap for a query alone in its cluster.** It used the
+  query's identity to itself (100%) as the lowest identity in the cluster, so the gap was the
+  distance to the nearest hit and `barcode_gap_found` was always `true`, even when the query
+  was alone because no grouping had a gap. Now `gap_size_percent` is `null`,
+  `barcode_gap_found` is `false`, and the text output prints `Gap size: N/A`.
+  `nearest_non_member_identity` still gives the distance to the nearest hit.
+
 ### Fixed
 - **`gaphack-refine` runs that shared a `--distance-cache` folder could fail.** Two runs on the
   same input write a cache of the same name, and both wrote it through the same temporary file,
