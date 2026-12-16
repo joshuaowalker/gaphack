@@ -656,6 +656,17 @@ Examples:
 """
 
 
+def _mismatch_width(value: str) -> float:
+    """argparse type for the presumed width: a number of mismatches >= 0, not necessarily whole."""
+    try:
+        width = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a number of mismatches")
+    if not 0 <= width < float("inf"):
+        raise argparse.ArgumentTypeError(f"{value!r} must be 0 or more")
+    return width
+
+
 def _mismatch_count(value: str) -> int:
     """argparse type for thresholds given as a whole number of mismatches."""
     try:
@@ -716,6 +727,12 @@ def main():
                        help='A singleton joins its nearest cluster only if that cluster is at least '
                             'N mismatches closer than the runner-up (default: 4 at median lengths '
                             'of 500-699 bp, scaled with length outside that range)')
+    parser.add_argument('--presumed-width-mismatches', type=_mismatch_width, default=None, metavar='W',
+                       help='No cluster is taken as narrower than W mismatches, so a single sequence '
+                            'is treated like a few near-identical ones: it is placed in its nearest '
+                            'cluster only if no barcode gap separates them, and can otherwise stand '
+                            'as a cluster of its own (default: min-split less half a mismatch, 3.5 at '
+                            'the default min-split; need not be whole)')
     parser.add_argument('--fallback-cut-mismatches', type=_mismatch_count, default=None, metavar='N',
                        help='Where no way of splitting a neighborhood shows a barcode gap, clusters '
                             'up to N mismatches apart merge and the rest stay apart. From '
@@ -976,7 +993,8 @@ def main():
             close=args.close_mismatches,
             placement_margin=args.placement_margin_mismatches,
             legacy_close_fraction=args.close_threshold,
-            fallback_cut=args.fallback_cut_mismatches
+            fallback_cut=args.fallback_cut_mismatches,
+            presumed_width=args.presumed_width_mismatches
         )
 
         refinement_start = time.time()

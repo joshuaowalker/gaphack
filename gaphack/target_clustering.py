@@ -12,7 +12,7 @@ import numpy as np
 from tqdm import tqdm
 
 from .core import UNDEFINED_GAP, GapCalculator
-from .distance_providers import DistanceProvider
+from .distance_providers import DistanceProvider, SubsetDistanceProvider
 
 # A configuration's gap is undefined (None, metrics UNDEFINED_GAP) when it has no pairs on one
 # side: the query alone (no pairs within) or every sequence taken in (no pairs between)
@@ -47,7 +47,9 @@ class TargetModeClustering:
                  max_lump: float = 0.02,
                  target_percentile: int = 95,
                  show_progress: bool = True,
-                 logger: Optional[logging.Logger] = None):
+                 logger: Optional[logging.Logger] = None,
+                 presumed_width: Union[float, str, None] = "half",
+                 count_identical_once: bool = True):
         """
         Initialize the target mode clustering algorithm.
         
@@ -58,12 +60,26 @@ class TargetModeClustering:
             target_percentile: Which percentile to use for gap optimization and linkage decisions
             show_progress: If True, show progress bars during clustering
             logger: Optional logger instance for output; uses default logging if None
+            presumed_width: No query cluster is taken as narrower than this distance, and a
+                query alone is taken as this wide, as if a second record of it lay this far
+                away. One record, identical records and records closer than this are then
+                treated alike. "half" (default): half of min_split. None: the rule of 0.8.0
+                and earlier, where a query alone has no gap (it competes as 0).
+            count_identical_once: Cluster identical sequences (case ignored) as one, so that
+                copies add no weight to the percentiles (default). Needs ``sequences``.
         """
         self.min_split = min_split
         self.max_lump = max_lump
         self.target_percentile = target_percentile
         self.show_progress = show_progress
         self.logger = logger or logging.getLogger(__name__)
+        if presumed_width == "half":
+            presumed_width = min_split / 2
+        elif presumed_width is not None and not (isinstance(presumed_width, (int, float))
+                                                 and 0 <= presumed_width < float("inf")):
+            raise ValueError(f'presumed_width must be a distance >= 0, "half" or None, got {presumed_width!r}')
+        self.presumed_width = None if presumed_width is None else float(presumed_width)
+        self.count_identical_once = count_identical_once
         if min_split > max_lump:
             # Easy to do by lowering max_lump alone: the default min_split is 0.01
             self.logger.warning(f"min_split ({min_split:g}) is above max_lump ({max_lump:g}): every "
@@ -112,7 +128,40 @@ class TargetModeClustering:
         for idx in target_indices:
             if idx < 0 or idx >= n:
                 raise ValueError(f"Target index {idx} is out of range for distance matrix of size {n}")
-        
+
+        if self.count_identical_once and sequences is not None:
+            groups: Dict[str, List[int]] = {}
+            for i, sequence in enumerate(sequences[:n]):
+                groups.setdefault(sequence.upper(), []).append(i)
+            if len(groups) < n:
+                return self._cluster_distinct(provider, target_indices, sequences, list(groups.values()), n)
+        return self._grow(provider, target_indices, sequences, n)
+
+    def _cluster_distinct(self, provider: DistanceProvider, target_indices: List[int],
+                          sequences: List[str], groups: List[List[int]], n: int) -> Tuple[List[int], List[int], Dict]:
+        """Cluster one representative of each group of identical sequences (the first, groups in
+        order of first appearance), then give each group the place of its representative."""
+        representatives = [group[0] for group in groups]
+        slot_of = {i: slot for slot, group in enumerate(groups) for i in group}
+        seeds = sorted({slot_of[i] for i in target_indices})
+        chosen, _, info = self._grow(SubsetDistanceProvider(provider, representatives), seeds,
+                                     [sequences[r] for r in representatives], len(groups))
+        members = [i for slot in chosen for i in groups[slot]]
+        chosen_set = set(members)
+        size = sum(len(groups[slot]) for slot in seeds)
+        for step in info['gap_history']:
+            group = groups[step['merged_sequence']]
+            size += len(group)
+            step.update(merged_sequence=group[0], merged_group=list(group), target_cluster_size=size,
+                        remaining_count=n - size)
+        if 'target_cluster' in info['best_config']:
+            info['best_config']['target_cluster'] = members
+        info['distinct_sequences'] = len(groups)
+        return members, [i for i in range(n) if i not in chosen_set], info
+
+    def _grow(self, provider: DistanceProvider, target_indices: List[int],
+              sequences: Optional[List[str]], n: int) -> Tuple[List[int], List[int], Dict]:
+        """The growth path from the seeds and the choice among its configurations."""
         # Initialize target cluster and remaining sequences
         target_cluster = set(target_indices)
         remaining = set(range(n)) - target_cluster
@@ -361,6 +410,19 @@ class TargetModeClustering:
                     self.logger.debug(f"Intra distances range: min={min(sorted_intra):.4f}, max={max(sorted_intra):.4f}")
 
 # Detailed distance debugging removed - issue identified as complete vs average linkage
+
+        if self.presumed_width is not None and sorted_inter:
+            # No cluster narrower than the presumed width; a lone sequence is exactly that wide
+            w = self.presumed_width
+            result = {}
+            for p in sorted({100, 95, 90, self.target_percentile}):
+                metrics = gap_calculator._calculate_single_percentile_gap(sorted_intra or [0.0], sorted_inter, p)
+                upper = max(metrics['intra_upper'], w) if sorted_intra else w
+                lower = metrics['inter_lower']
+                gap = lower - upper
+                result[f'p{p}'] = {'gap_exists': bool(gap > 0), 'gap_size': float(gap),
+                                   'intra_upper': float(upper), 'inter_lower': float(lower)}
+            return result
 
         # Handle edge cases where we don't have enough distances
         if not sorted_intra or not sorted_inter:

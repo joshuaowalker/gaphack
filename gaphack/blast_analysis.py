@@ -101,11 +101,16 @@ class PercentileGap:
         }
 
 
-def _percentile_gap(intra: List[float], inter: List[float], percentile: int) -> Optional[PercentileGap]:
-    """Gap between within-cluster and between-cluster identities at one percentile."""
-    if not intra or not inter:
+def _percentile_gap(intra: List[float], inter: List[float], percentile: int,
+                    ceiling: Optional[float] = None) -> Optional[PercentileGap]:
+    """Gap between within-cluster and between-cluster identities at one percentile. With a
+    ``ceiling`` (100% less the presumed width) the within-cluster side is taken as no higher,
+    and a cluster of one sequence as exactly that."""
+    if not inter or (not intra and ceiling is None):
         return None
-    intra_lower = float(np.percentile(intra, 100 - percentile))
+    intra_lower = float(np.percentile(intra, 100 - percentile)) if intra else ceiling
+    if ceiling is not None:
+        intra_lower = min(intra_lower, ceiling)
     inter_upper = float(np.percentile(inter, percentile))
     gap = intra_lower - inter_upper
     return PercentileGap(percentile=percentile, intra_lower_identity=intra_lower,
@@ -214,6 +219,12 @@ class BlastAnalysisResult:
     min_split_mismatches: Optional[int] = None
     max_lump_mismatches: Optional[int] = None
 
+    # The width presumed for a query cluster too tight to show its own (a query alone, or
+    # identical or near-identical records), in mismatches at normalization_length and as a
+    # fraction of it. None for a result that analyzed nothing.
+    presumed_width_mismatches: Optional[float] = None
+    presumed_width: Optional[float] = None
+
     # Nearest cluster (only when requested; None if none could be formed)
     nearest_cluster_requested: bool = False
     nearest_cluster: Optional[NearestClusterResult] = None
@@ -260,6 +271,8 @@ class BlastAnalysisResult:
                 "max_lump": self.max_lump,
                 "min_split_mismatches": self.min_split_mismatches,
                 "max_lump_mismatches": self.max_lump_mismatches,
+                "presumed_width": self.presumed_width,
+                "presumed_width_mismatches": self.presumed_width_mismatches,
                 "target_percentile": self.target_percentile,
                 "normalization_length": self.normalization_length,
                 "distance_method": self.distance_method,
@@ -372,7 +385,8 @@ class BlastAnalyzer:
                  hp_normalize_min_length: int = 6,
                  distance_method: str = "affine",
                  min_split_mismatches: Optional[int] = None,
-                 max_lump_mismatches: Optional[int] = None):
+                 max_lump_mismatches: Optional[int] = None,
+                 presumed_width_mismatches: Optional[float] = None):
         """
         Initialize the BLAST analyzer.
 
@@ -389,6 +403,11 @@ class BlastAnalyzer:
                 always join it (default 6 on full ITS)
             max_lump_mismatches: Sequences more than this many mismatches away never join it
                 (default 12 on full ITS)
+            presumed_width_mismatches: No query cluster is taken as narrower than this, and a
+                query alone is taken as this wide, as if a second record of it lay that far
+                away: one record, identical records and records closer than this are treated
+                alike (default: half of min-split, 3 mismatches on full ITS; need not be whole).
+                Identical sequences are also counted once.
             target_percentile: Percentile for linkage and gap optimization
                 (default: 95, as in gaphack --target; 100 is complete linkage, the default
                 before 0.8.0)
@@ -422,6 +441,9 @@ class BlastAnalyzer:
         # Python ints whatever integer type was given: they are written to JSON
         self.min_split_mismatches = None if min_split_mismatches is None else int(min_split_mismatches)
         self.max_lump_mismatches = None if max_lump_mismatches is None else int(max_lump_mismatches)
+        from .refine_thresholds import check_presumed_width
+        self.presumed_width_mismatches = (None if presumed_width_mismatches is None
+                                          else check_presumed_width(presumed_width_mismatches))
         if not 1 <= target_percentile <= 100:
             raise ValueError("target_percentile must be between 1 and 100")
 
@@ -441,6 +463,10 @@ class BlastAnalyzer:
         except ValueError:
             return None, None, self.min_split_mismatches, self.max_lump_mismatches
         return (*thresholds.reported, thresholds.min_split_mismatches, thresholds.max_lump_mismatches)
+
+    def _identity_ceiling(self, thresholds) -> float:
+        """100% less the presumed width: the highest identity a cluster's spread is taken at."""
+        return 100.0 * (1.0 - thresholds.presumed_width_mismatches(self.presumed_width_mismatches) / thresholds.length)
 
     def thresholds_for(self, length: int):
         """The two thresholds for sequences of this median length (a CoreThresholds).
@@ -499,7 +525,8 @@ class BlastAnalyzer:
             min_split=thresholds.min_split,
             max_lump=thresholds.max_lump,
             target_percentile=self.target_percentile,
-            show_progress=self.show_progress
+            show_progress=self.show_progress,
+            presumed_width=thresholds.presumed_width(self.presumed_width_mismatches)
         )
 
         target_cluster, remaining, metrics = clustering.cluster(
@@ -542,7 +569,8 @@ class BlastAnalyzer:
             query_cluster_set,
             remaining_set,
             identities_to_query,
-            metrics
+            metrics,
+            identity_ceiling=self._identity_ceiling(thresholds)
         )
 
         # Classify each sequence
@@ -610,6 +638,8 @@ class BlastAnalyzer:
             max_lump=thresholds.reported[1],
             min_split_mismatches=thresholds.min_split_mismatches,
             max_lump_mismatches=thresholds.max_lump_mismatches,
+            presumed_width_mismatches=thresholds.presumed_width_mismatches(self.presumed_width_mismatches),
+            presumed_width=thresholds.presumed_width_mismatches(self.presumed_width_mismatches) / thresholds.length,
             normalization_length=distance_provider.normalization_length,
             distance_metric="MycoBLAST-adjusted (homopolymer-normalized, indel-normalized)",
             warnings=warnings,
@@ -682,7 +712,8 @@ class BlastAnalyzer:
             min_split=thresholds.min_split,
             max_lump=thresholds.max_lump,
             target_percentile=self.target_percentile,
-            show_progress=self.show_progress
+            show_progress=self.show_progress,
+            presumed_width=thresholds.presumed_width(self.presumed_width_mismatches)
         )
         local_cluster, _, _ = clustering.cluster(
             subset,
@@ -705,7 +736,8 @@ class BlastAnalyzer:
             nearest_pairwise=IdentityDistribution(self._compute_all_intra_cluster_identities(distance_provider, members)),
             query_pairwise=IdentityDistribution(query_pairwise),
             between=IdentityDistribution(between),
-            gaps={p: _percentile_gap(query_pairwise, between, p) for p in GAP_PERCENTILES},
+            gaps={p: _percentile_gap(query_pairwise, between, p, self._identity_ceiling(thresholds))
+                  for p in GAP_PERCENTILES},
         )
 
     def _extract_identities_to_query(self,
@@ -867,13 +899,16 @@ class BlastAnalyzer:
                              query_cluster_set: set,
                              remaining_set: set,
                              identities_to_query: Dict[int, Dict[str, Optional[float]]],
-                             clustering_metrics: Dict) -> Dict[str, Any]:
+                             clustering_metrics: Dict,
+                             identity_ceiling: Optional[float] = None) -> Dict[str, Any]:
         """Compute barcode gap metrics from clustering results.
 
         Uses normalized identities since that's what the clustering algorithm uses.
         Gap is computed as: min intra-cluster identity - max inter-cluster identity.
         A positive gap means the lowest identity within the cluster is higher than
-        the highest identity outside the cluster.
+        the highest identity outside the cluster. With ``identity_ceiling`` (100% less the
+        presumed width) the lowest identity within counts as at most that, and a query alone
+        as exactly that.
         """
 
         # Get intra-cluster identities (query cluster members to query)
@@ -906,9 +941,13 @@ class BlastAnalyzer:
             }
             intra_min = intra_stats["min"]
         else:
-            # The query alone: nothing within its cluster to measure, so no gap either
+            # The query alone: nothing within its cluster to measure
             intra_stats = {"min": None, "p5": None, "median": None, "p95": None, "max": None}
             intra_min = None
+        # No cluster is taken as tighter than the presumed width: the lowest identity to the
+        # query counts as at most 100% less it, and the query alone as exactly that
+        if identity_ceiling is not None:
+            intra_min = identity_ceiling if intra_min is None else min(intra_min, identity_ceiling)
 
         # Compute nearest identity outside query cluster (highest identity = closest)
         if inter_identities:
@@ -1133,6 +1172,9 @@ def format_text_output(result: BlastAnalysisResult) -> str:
     lines.append(f"Method: {result.method}")
     lines.append(_threshold_text("min_split", result.min_split_mismatches, result.min_split))
     lines.append(_threshold_text("max_lump", result.max_lump_mismatches, result.max_lump))
+    if result.presumed_width_mismatches is not None:
+        lines.append(f"presumed_width: {result.presumed_width_mismatches:g} mismatches "
+                     f"({result.presumed_width:.5f})")
     if result.target_percentile is not None:
         lines.append(f"target_percentile: {result.target_percentile}")
     lines.append(f"Normalization length: {result.normalization_length} bp")

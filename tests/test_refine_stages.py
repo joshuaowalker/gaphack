@@ -800,6 +800,83 @@ class TestFinalStages:
         assert placed["t"] == [headers[7]] and "s" not in placed
 
 
+class TestPresumedWidth:
+    """No cluster is taken as narrower than the presumed width (default min-split less half a
+    mismatch): a singleton then stands alone when a barcode gap separates it from its nearest
+    cluster, as two near-identical records would. Distances here are mismatches / 500."""
+    L = 500
+
+    def test_default_is_min_split_less_half_a_mismatch(self):
+        from gaphack.refine_thresholds import ThresholdError
+        assert MismatchThresholds().for_length(600).presumed_width == 3.5
+        assert MismatchThresholds().for_length(1200).presumed_width == 7.5        # min-split scales to 8
+        assert MismatchThresholds(min_split=6).for_length(600).presumed_width == 5.5
+        assert MismatchThresholds(presumed_width=2).for_length(1200).presumed_width == 2.0   # as given
+        assert MismatchThresholds().for_length(16).presumed_width == 0.0          # min-split 0
+        assert MismatchThresholds().for_length(600, with_presumed_width=False).presumed_width is None
+        t = MismatchThresholds().for_length(500)
+        assert t.presumed_width_cutoff == pytest.approx(3.5 / 500)
+        assert t.scope_presumed_width(250) == pytest.approx(3.5 / 250)
+        assert t.as_dict()["presumed_width_mismatches"] == 3.5
+        for bad in (-1, float("nan"), float("inf"), True, "3"):
+            with pytest.raises(ThresholdError):
+                MismatchThresholds(presumed_width=bad)
+
+    def test_configuration(self):
+        from gaphack.cluster_refinement import RefinementConfig
+        assert RefinementConfig().presumed_width is True
+        assert RefinementConfig.previous_algorithm().presumed_width is False
+
+    @pytest.mark.parametrize("between, placed_with_width", [(6, False), (4, True)])
+    def test_placement_needs_no_gap(self, between, placed_with_width):
+        # A tight cluster and a singleton: placed by distance alone, as in 0.8.0. With a presumed
+        # width of 3.5 a singleton 6 away has a gap of 2.5 and stands alone; one 4 away has 0.5
+        headers, matrix = blocks([3, 1], within=1 / self.L, between=between / self.L)
+        source = MatrixSource(matrix, headers, length=self.L)
+        clusters = {"a": headers[:3], "s": [headers[3]]}
+        _, count = place_singletons(clusters, source, max_lump=12 / self.L, margin=4 / self.L)
+        assert count == 1
+        placed, count = place_singletons(clusters, source, max_lump=12 / self.L, margin=4 / self.L,
+                                         width_floor=3.5 / self.L)
+        assert count == int(placed_with_width)
+        assert ("s" in placed) is not placed_with_width
+
+    def test_placement_uses_a_wider_clusters_own_width(self):
+        headers, matrix = blocks([3, 1], within=5 / self.L, between=5.5 / self.L)
+        source = MatrixSource(matrix, headers, length=self.L)
+        placed, count = place_singletons({"a": headers[:3], "s": [headers[3]]}, source, max_lump=12 / self.L,
+                                         margin=4 / self.L, width_floor=3.5 / self.L)
+        assert count == 1 and sorted(placed["a"]) == sorted(headers)
+
+    @pytest.mark.parametrize("between, parts_with_width", [(6, 2), (4, 1)])
+    def test_split_pass_tests_lone_records(self, between, parts_with_width):
+        headers, matrix = blocks([5, 1], within=1 / self.L, between=between / self.L)
+        source = MatrixSource(matrix, headers, length=self.L)
+        min_gap = 1 / self.L - 1e-9
+        assert len(consolidate_parts([list(range(5)), [5]], source, min_gap)) == 1   # returned, 0.8.0
+        parts = consolidate_parts([list(range(5)), [5]], source, min_gap, width_floor=3.5 / self.L)
+        assert len(parts) == parts_with_width
+
+    def test_merge_without_gap_floors_widths(self):
+        from gaphack.refine_nogap import merge_without_gap
+        x = np.array([0.0, 4.0])
+        matrix = np.abs(x[:, None] - x[None, :]) / self.L
+        args = (matrix, 12 / self.L, (1 - 1e-6) / self.L)
+        assert merge_without_gap([[0], [1]], *args) == [[0], [1]]
+        assert merge_without_gap([[0], [1]], *args, width_floor=3.5 / self.L) == [[0, 1]]
+
+    def test_summary_reports_the_floored_width(self):
+        from gaphack.refine_nogap import describe_clusters
+        headers, matrix = blocks([3, 1], within=1 / self.L, between=6 / self.L)
+        source = MatrixSource(matrix, headers, length=self.L)
+        clusters = {"a": headers[:3], "s": [headers[3]]}
+        rows = {r["cluster"]: r for r in describe_clusters(clusters, source, 95, width_floor=3.5 / self.L)}
+        assert rows["s"]["width"] == pytest.approx(3.5) and rows["a"]["width"] == pytest.approx(3.5)
+        assert rows["s"]["gap"] == pytest.approx(6 - 3.5)
+        rows = {r["cluster"]: r for r in describe_clusters(clusters, source, 95)}
+        assert rows["s"]["width"] == 0.0
+
+
 class TestPartials:
     def test_split_by_length(self):
         from gaphack.refine_partials import split_partials

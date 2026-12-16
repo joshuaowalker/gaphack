@@ -267,6 +267,14 @@ Target mode focuses on growing one cluster from the provided seed sequences, mak
 
 The cluster grows one sequence at a time, closest first, up to `--max-lump-mismatches`. The result is the size with the widest gap among those that leave no sequence within `--min-split-mismatches` of the cluster outside it: sequences that close to the cluster always join it.
 
+#### Single Sequences
+
+A barcode gap compares a cluster's own spread with its distance to the rest, and a single sequence has no spread to measure. Before 0.8.1 a lone query in target mode had no gap at all, so it could not be chosen on its own, while the same query with a second, identical record could: whether a specimen was sequenced once or twice decided whether it lumped. gaphack-refine treated a lone sequence differently again (placed by distance alone).
+
+Since 0.8.1 no cluster is taken as narrower than a presumed width (`--presumed-width-mismatches`), and a single sequence is taken as exactly that wide, as if a second record of it lay that far away. One record, identical records and records closer than the width are then treated alike, and in target mode identical sequences are counted once. The defaults come from the data: on 85 family-level ITS sets, a named sequence's nearest relative of the same name is identical or one mismatch away for 80% of sequences, and within 3 mismatches for 90%. Half of min-split (3 mismatches) in target mode and `gaphack-blast`, and min-split less half a mismatch (3.5) in gaphack-refine, measured as follows (the query's species removed from a page, so that the query is its only record):
+- **Target mode** (5,644 pages, P95): a lone query was lumped with another named species, where none was within min-split, on 5.9% and 3.2% of pages (two halves of the data) before, 3.5% and 1.1% now, as often as a query with a real second record (3.5% and 1.4%); one record and two disagree on 12 and 9 pages instead of 26 and 20; on ordinary pages the query cluster changes on 14 and 4 of about 2,800 per half.
+- **gaphack-refine**: names with a single sequence in a set are lumped into another name's cluster 20.7% and 19.8% of the time before, 16.2% and 14.4% now. It costs 0.0024 and 0.0013 in per-name F1 (about 1,240 more singletons per half of the data). A smaller width protects single sequences no better and costs more (0.0042 at 0 to 2 mismatches).
+
 ### Iterative Refinement (`gaphack-refine`)
 
 The `gaphack-refine` tool optimizes cluster boundaries through iterative neighborhood-based refinement. It works with any input clustering (vsearch, CD-HIT, MMseqs2, or gaphack output).
@@ -307,6 +315,7 @@ gaphack-refine sets its distance thresholds as whole numbers of mismatches, beca
 | `--close-mismatches` | `--max-lump-mismatches` | Clusters within this distance are found as neighbors |
 | `--placement-margin-mismatches` | 4 | How much closer a singleton must be to its nearest cluster than to the runner-up |
 | `--fallback-cut-mismatches` | 8 | Where a neighborhood shows no barcode gap, clusters up to this far apart merge |
+| `--presumed-width-mismatches` | min-split − ½ (3.5) | No cluster is taken as narrower, so a single sequence counts as a few near-identical ones (see [Single Sequences](#single-sequences)); need not be whole |
 
 These defaults are for full ITS (median lengths of 500 to 699 bp). At other median lengths they scale with length and a warning asks you to set counts for that locus. Counts you give are used as they are. `--set-aside-partials` applies the max-lump threshold as a proportion, because a partial's distances are measured over its own overlap.
 
@@ -336,7 +345,7 @@ Each iteration re-clusters many overlapping scopes, and gapHACk's answer for a s
 
 After refinement, two final stages run:
 - **Split pass** (`--no-split-pass` to skip): re-clusters each cluster alone and keeps a split only if its parts are separated by a real P95 barcode gap. This recovers species that one scope-wide threshold kept together. It looks at clusters of up to `--split-max-size` sequences (default 300): it uses the local gap, which slows steeply with size, so this limit does not follow `--max-scope-size`.
-- **Singleton placement** (`--no-placement` to skip): moves a singleton into its nearest cluster when it is within `--max-lump-mismatches` and clearly closer to that cluster than to any other.
+- **Singleton placement** (`--no-placement` to skip): moves a singleton into its nearest cluster when it is within `--max-lump-mismatches`, clearly closer to that cluster than to any other, and not separated from it by a barcode gap of a mismatch or more, with the singleton taken as `--presumed-width-mismatches` wide. A singleton with such a gap stands as a cluster of its own, as two near-identical records would (before 0.8.1 it was placed by distance alone).
 
 ##### The Previous Algorithm
 
@@ -504,8 +513,8 @@ The query's cluster grows as in `gaphack --target`, with the same defaults: a hi
 - `identity_to_query`: MycoBLAST-adjusted identity percentage
 - `barcode_gap_found`: Whether a clear species boundary was detected (the query cluster was
   chosen by a barcode gap, and the identities to the query separate its members from the rest)
-- `gap_size_percent`: Magnitude of the barcode gap (`null` when it cannot be measured: the
-  query alone in its cluster, or no hit outside it)
+- `gap_size_percent`: Magnitude of the barcode gap, with the query cluster taken as at least the
+  presumed width wide (`null` when no hit lies outside the query cluster)
 - `nearest_cluster` (with `--nearest-cluster`): the cluster grown from the closest
   sequence outside the query cluster, and the barcode gap between the two at P90, P95 and P100
 
@@ -722,6 +731,7 @@ The `RefinementConfig` and `refine_clusters` defaults of the library are those o
 | `--organism` | off | off | off | off |
 | `--min-split-mismatches` | 6 | 6 | | 4 |
 | `--max-lump-mismatches` | 12 | 12 | | 12 |
+| `--presumed-width-mismatches` | 3 (`--target` only) | 3 | | 3.5 |
 | `--target-percentile` | 95 | 95 | | 95 |
 | `--gap-method` | local | | | global |
 | `-t`, `--threads` | every core | one process, by design | every core | every core |
@@ -914,6 +924,7 @@ Between `min_split` and `max_lump` (default: 12 mismatches, about 2%):
 |---|---|---|
 | `--min-split-mismatches` | 6 | Sequences and clusters up to this many mismatches apart are always merged |
 | `--max-lump-mismatches` | 12 | Clusters more than this many mismatches apart are never merged |
+| `--presumed-width-mismatches` | half of min-split (3) | Target mode: no query cluster is taken as narrower (see [Single Sequences](#single-sequences)); need not be whole |
 
 These defaults are for full ITS (median lengths of 500 to 699 bp). At other median lengths they scale with the length, and a warning asks you to set counts for that locus. Counts you give are used as they are. gaphack-refine sets its thresholds the same way; its min-split is 4 (see [Thresholds in Mismatches](#thresholds-in-mismatches)).
 
