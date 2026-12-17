@@ -29,12 +29,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and works through the sequences in content order: where two merges were equally good it took
   the one it met first in the input, so on 97 test regions a shuffled input changed the result
   on 43; now on none. The local gap (the default) takes no cluster as narrower than the presumed
-  width (half of min-split; `--presumed-width-mismatches` now applies here too); a single
+  width (half of min-split; `--presumed-width-mismatches` now applies here too, and is refused
+  with `--gap-method global`, whose gap pools all clusters and has no width per cluster); a single
   sequence was 0 wide, which favoured singletons. Gaps are compared within `GAP_TIE_TOLERANCE`,
   ties to the more merged configuration (`gap_ties`). Measured against the rules before 0.8.1 on
   the 97 regions (two halves of the data): per-name F1 -0.0049 / -0.0055 (intervals include 0),
   well-supported supertree clades cut 196 -> 171 / 158 -> 131, about 115 fewer clusters per
-  half. `gaphack-refine` has its own rule (see below).
+  half. In the library, `GapOptimizedClustering.cluster(..., sequences=)` (and
+  `HistogramGapClustering`) does all this; given only a matrix it keeps the matrix's order, and
+  `GapOptimizedClustering(**PREVIOUS_GAP_RULES)` (`core.py`) keeps the earlier width and tie rules.
+  `gaphack-refine` has its own rule (see below). The log gives the clusters in distinct sequences
+  and then in records.
 - **`gaphack-refine`: default min-split 5 mismatches (was 4), and gaps within rounding are equal.**
   Its scopes and split pass compare gaps within `GAP_TIE_TOLERANCE`, keeping ties with the earlier,
   less merged configuration (`core.REFINE_GAP_RULES`; ties to the merged one changed more and did
@@ -45,15 +50,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   clades cut 1,048 -> 1,024 / 1,087 -> 1,045. The presumed width follows the min-split (4.5).
   `RefinementConfig(gap_tie_tolerance=False)` compares exactly; `--min-split-mismatches 4` gives
   the old threshold; `RefinementConfig.previous_algorithm()` is unchanged.
-- **Checked once on three families kept out of all tuning** (Psathyrellaceae, Hydnaceae,
-  Xylariaceae; every tool at its defaults, 0.8.1 against 0.8.0, by rules fixed before the runs).
-  Nothing is worse beyond its interval. `gaphack-refine`: per-name F1 -0.0065 (-0.0147 to
-  +0.0002), well-supported clades cut 117 -> 106 of 2,940; min-split 5 against 4 under the new
-  rules -0.0021 (-0.0082 to +0.0034). Full mode, 5 groups: +0.0019, clades 14 -> 13. Target mode,
-  240 pages: -0.0032 (-0.0094 to +0.0013) at P95, -0.0005 at P100. The cost to names comes from
-  the presumed width (small names with one member left apart in `gaphack-refine`, two queries in
-  target mode); per-name F1 does not count the single-sequence names it protects (lumped 22.7% ->
-  18.7% in `gaphack-refine`).
 - **Target mode gives a tie between equal gaps to the larger cluster, as its rule says, not to
   rounding.** The same gap reached by different arithmetic can differ in the last digits (about
   1e-16), and gaps were compared exactly, so rounding often decided a tie for the smaller cluster.
@@ -71,8 +67,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was sequenced once or twice could decide whether it lumped. Now no cluster is taken as narrower
   than a presumed width, and a single sequence is taken as exactly that wide, as if a second
   record of it lay that far away; one record, identical records and records closer than the
-  width are treated alike. New option `--presumed-width-mismatches` in `gaphack --target`,
-  `gaphack-blast` and `gaphack-refine` (need not be whole).
+  width are treated alike. New option `--presumed-width-mismatches` in `gaphack` (target mode,
+  and full mode with the local gap), `gaphack-blast` and `gaphack-refine` (need not be whole).
   - **Target mode and `gaphack-blast`**: half of min-split (3 mismatches on full ITS); identical
     sequences are also counted once, since a copy doubled the query's weight in the percentiles
     and changed the result on 5-7% of test pages. On 5,644 test pages with the query's own species
@@ -134,6 +130,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   members all lie within the presumed width of the query reports a gap smaller by up to that
   width. `gap_size_percent` is `null`, and the text output prints `Gap size: N/A`, only when no
   hit lies outside the query cluster.
+- **Checked once on three families kept out of all tuning** (Psathyrellaceae, Hydnaceae,
+  Xylariaceae; every tool at its defaults, 0.8.1 against 0.8.0, by rules fixed before the runs).
+  Nothing is worse beyond its interval. `gaphack-refine`: per-name F1 -0.0065 (-0.0147 to
+  +0.0002), well-supported clades cut 117 -> 106 of 2,940; min-split 5 against 4 under the new
+  rules -0.0021 (-0.0082 to +0.0034). Full mode, 5 groups: +0.0019, clades 14 -> 13. Target mode,
+  240 pages: -0.0032 (-0.0094 to +0.0013) at P95, -0.0005 at P100. The cost to names comes from
+  the presumed width (small names with one member left apart in `gaphack-refine`, two queries in
+  target mode); per-name F1 does not count the single-sequence names it protects (lumped 22.7% ->
+  18.7% in `gaphack-refine`).
 
 ### Fixed
 - **`gaphack-refine` runs that shared a `--distance-cache` folder could fail.** Two runs on the
@@ -149,7 +154,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and full mode on 85 family and order sets (188,750 ITS sequences), with settings chosen on
   one half of each set and scored on the other. In all three the best single setting is the
   0.8.0 default, and a setting chosen per order or per family does no better than the default
-  on the other half. The section has the per-family figures and the limits of the test.
+  on the other half. The section has the per-family figures and the limits of the test, and,
+  since the rules of 0.8.1, the re-run that moved `gaphack-refine`'s min-split to 5 and the
+  check on the three families kept out.
 - The README said results were steady for "a max-lump of 12 or more". That was so on the 17
   groups the defaults were chosen on; in the sweep a max-lump of 16 agreed less well with
   names than 12 in every tool. The sentence now says so.

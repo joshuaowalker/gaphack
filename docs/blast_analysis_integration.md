@@ -89,6 +89,7 @@ gaphack-blast input.fasta --format json
     "max_lump_mismatches": 12,
     "presumed_width": 0.00462,
     "presumed_width_mismatches": 3.0,
+    "alt_gaps_max_lump_mismatches": null,
     "target_percentile": 95,
     "normalization_length": 650,
     "distance_method": "affine",
@@ -108,9 +109,13 @@ gaphack-blast input.fasta --format json
         "frequencies": [0.15, 0.4, 0.1, 0.05, 0.25, 0.05]
       }
     }
-  }
+  },
+  "alt_gaps": []
 }
 ```
+
+`alt_gaps` is a top-level list next to `summary`, `sequences` and `diagnostics`, always present
+and usually empty (see [Alternative Groupings](#alternative-groupings-alt_gaps)).
 
 ### TSV
 
@@ -138,10 +143,10 @@ Human-readable report for debugging.
 | `query_cluster_size` | int | Sequences classified as conspecific (including query) |
 | `barcode_gap_found` | bool | Whether a clear species boundary was detected: the query cluster was chosen by a barcode gap, and `gap_size_percent` is positive (see below) |
 | `gap_size_percent` | float or null | Gap magnitude in percentage points (see below); `null` when it cannot be measured |
-| `medoid_id` | string | ID of the most representative sequence in query cluster |
-| `medoid_index` | int | 0-based index of the medoid |
-| `intra_cluster_identity` | object | Identity distribution within the query cluster |
-| `nearest_non_member_identity` | float | Highest identity of any non-member to query |
+| `medoid_id` | string or null | ID of the most representative sequence in query cluster (null only for an empty input) |
+| `medoid_index` | int or null | 0-based index of the medoid, likewise |
+| `intra_cluster_identity` | object | Distribution (min, p5, median, p95, max) of the members' identities **to the query**; every value is null for a query alone |
+| `nearest_non_member_identity` | float or null | Highest identity of any non-member to query; null when no hit lies outside the query cluster |
 
 ### Per-Sequence Fields
 
@@ -150,10 +155,10 @@ Human-readable report for debugging.
 | `index` | int | 0-based position in input (0 = query) |
 | `id` | string | FASTA header/ID |
 | `in_query_cluster` | bool | **Primary result**: Is this sequence conspecific? |
-| `identity_to_query` | float | Pairwise identity % to query (comparable to BLAST) |
-| `identity_to_query_normalized` | float | Normalized identity % (used by clustering algorithm) |
-| `identity_to_medoid_normalized` | float | Identity % to the cluster medoid |
-| `identity_to_nearest_non_member_normalized` | float | For members only: identity % to nearest non-member |
+| `identity_to_query` | float or null | Pairwise identity % to query (comparable to BLAST); null when the pair has no usable overlap |
+| `identity_to_query_normalized` | float or null | Normalized identity % (used by clustering algorithm), likewise |
+| `identity_to_medoid_normalized` | float or null | Identity % to the cluster medoid, likewise |
+| `identity_to_nearest_non_member_normalized` | float or null | For members only: identity % to nearest non-member; null for non-members and when no hit lies outside |
 
 ### Diagnostic Fields
 
@@ -166,12 +171,13 @@ Human-readable report for debugging.
 | `max_lump_mismatches` | int or null | The max-lump threshold in whole mismatches, likewise |
 | `presumed_width_mismatches` | float or null | The width presumed for a query cluster too tight to show its own (a query alone, or near-identical records), in mismatches; no query cluster is taken as narrower. Null in a result that analyzed nothing |
 | `presumed_width` | float or null | The same as a fraction of `normalization_length` |
+| `alt_gaps_max_lump_mismatches` | int or null | How far alternatives were looked for (`--alt-gaps-max-lump-mismatches`); null: within max-lump only |
 | `target_percentile` | int | Linkage/gap percentile used to grow the cluster(s) |
 | `normalization_length` | int | Median sequence length used for normalization |
 | `distance_method` | string | How pairs were aligned: `affine` (each pair on its own, the default) or `spoa` (one alignment of all sequences) |
 | `identity_metric` | string | Description of identity calculation method |
 | `warnings` | array | Any issues encountered during analysis |
-| `histograms` | object | Identity distribution histograms (see below) |
+| `histograms` | object | Identity distribution histograms (see below); each is null when there is nothing to bin |
 
 ### Histogram Fields
 
@@ -240,7 +246,8 @@ members' and non-members' identities **to the query**.
 
 ### Alternative Groupings (`alt_gaps`)
 
-`alt_gaps` lists the other groupings of the query that a barcode gap marks out, nearest the
+`alt_gaps` (a top-level list of the JSON result; a section of the text output when it is not
+empty) lists the other groupings of the query that a barcode gap marks out, nearest the
 query first; on most pages it is empty. The query's cluster grows one hit at a time, closest
 first, and every size along the way is scored by its gap (all pairs within against all pairs
 across, at the target percentile). The query cluster is the size with the widest gap; an
@@ -295,9 +302,11 @@ All metrics are reported as **identity percentages** (higher = more similar). In
 The **barcode gap** is the separation between intra-species and inter-species identity:
 
 ```
-gap_size_percent = min(intra_cluster_identity) - max(inter_cluster_identity)
-                 = intra_cluster_identity.min - nearest_non_member_identity
+gap_size_percent = min(intra_cluster_identity.min, 100 - presumed width %) - nearest_non_member_identity
+presumed width % = 100 * presumed_width_mismatches / normalization_length
 ```
+
+(`intra_cluster_identity.min` is null for a query alone; the presumed width stands in for it.)
 
 - **Positive gap**: Clear species boundary exists
 - **Zero/negative gap**: No clear boundary; classification is uncertain
@@ -542,11 +551,15 @@ def render_histogram_chart(result: dict):
     ax.set_ylabel("Frequency")
     ax.legend()
 
-    # Mark the gap region
-    gap_start = result["summary"]["nearest_non_member_identity"]
-    gap_end = result["summary"]["intra_cluster_identity"]["min"]
-    if gap_start < gap_end:
-        ax.axvspan(gap_start, gap_end, alpha=0.2, color="green", label="Gap")
+    # Mark the gap region (gap_size_percent below the lowest identity within the cluster, which
+    # counts as at most 100% less the presumed width); null when no hit lies outside
+    summary, diagnostics = result["summary"], result["diagnostics"]
+    gap = summary["gap_size_percent"]
+    if gap is not None and gap > 0:
+        ceiling = 100 - 100 * diagnostics["presumed_width_mismatches"] / diagnostics["normalization_length"]
+        lowest = summary["intra_cluster_identity"]["min"]
+        gap_end = ceiling if lowest is None else min(lowest, ceiling)
+        ax.axvspan(gap_end - gap, gap_end, alpha=0.2, color="green", label="Gap")
 
     return fig
 ```
@@ -559,10 +572,13 @@ def interpret_result(result: dict) -> str:
     summary = result["summary"]
     warnings = result["diagnostics"]["warnings"]
 
-    if warnings:
-        return f"Analysis had issues: {'; '.join(warnings)}"
+    issues = [w for w in warnings if w != "Query has no close matches"]
+    if issues:
+        return f"Analysis had issues: {'; '.join(issues)}"
 
     if summary["query_cluster_size"] == 1:
+        if summary["barcode_gap_found"]:     # since 0.8.1 a query alone can be set apart by a gap
+            return f"Query stands apart from every hit ({summary['gap_size_percent']:.1f}% barcode gap)"
         return "Query has no close matches in the database"
 
     if not summary["barcode_gap_found"]:
@@ -581,7 +597,7 @@ def interpret_result(result: dict) -> str:
 
 | Warning | Meaning | Action |
 |---------|---------|--------|
-| "Query has no close matches" | Query alone in cluster | Check query quality; may be novel species |
+| "Query has no close matches" | Query alone in its cluster: no hit within min-split | Check query quality; may be a novel species. `barcode_gap_found` says whether a barcode gap sets it apart (since 0.8.1 a query alone can be chosen by one) |
 | "N sequences had insufficient overlap" | Short/divergent sequences | May need to filter input |
 | "MSA alignment failed" | Only with `distance_method="spoa"`: SPOA couldn't align the sequences, or is not installed | Check for chimeras or non-homologous sequences |
 | "No sequences outside the query cluster; no nearest cluster" | `--nearest-cluster` with every sequence in the query cluster | None needed |

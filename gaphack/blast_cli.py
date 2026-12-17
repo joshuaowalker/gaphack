@@ -84,8 +84,8 @@ Examples:
   # Tab-separated output for spreadsheets
   gaphack-blast blast_results.fasta --format tsv
 
-  # Adjust clustering thresholds
-  gaphack-blast blast_results.fasta --min-split 0.003 --max-lump 0.03
+  # Adjust clustering thresholds, in whole mismatches (defaults 6 and 12)
+  gaphack-blast blast_results.fasta --min-split-mismatches 4 --max-lump-mismatches 16
 
   # Also find the cluster nearest to the query's and compare the two
   gaphack-blast blast_results.fasta --nearest-cluster
@@ -93,7 +93,11 @@ Examples:
 Output fields:
   - in_query_cluster: Whether the sequence clusters with the query
   - identity_to_query: MycoBLAST-adjusted identity (e.g., 99.63%)
-  - gap_size_percent: Barcode gap magnitude in percentage points
+  - gap_size_percent: Barcode gap magnitude in percentage points (null when
+    no hit lies outside the query cluster)
+  - barcode_gap_found: whether the query cluster was chosen by a positive gap
+    and its members' identities to the query all exceed the others'
+  - alt_gaps: other groupings of the query with a barcode gap (top level)
   - nearest_cluster (with --nearest-cluster): the nearest cluster, and the gap
     between it and the query cluster at P90, P95 and P100
         """
