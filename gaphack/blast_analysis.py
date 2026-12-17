@@ -207,8 +207,8 @@ class BlastAnalysisResult:
     total_sequences: int
     query_cluster_size: int
     barcode_gap_found: bool
-    # Gap size as percentage; None when undefined: the query alone in its cluster, or no
-    # sequence outside it
+    # Gap size as percentage; None when undefined: no sequence outside the query cluster (a
+    # query alone has a gap since 0.8.1, through the presumed width)
     gap_size_percent: Optional[float]
 
     # Query cluster medoid (most representative sequence)

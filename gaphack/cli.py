@@ -72,7 +72,7 @@ Examples:
   gaphack input.fasta -o output_base           # Creates output_base.cluster_001.fasta, etc.
   gaphack *.fasta -o combined                  # Load all FASTA files, cluster together
   gaphack input.fasta --format tsv -o results.tsv
-  gaphack input.fasta --min-split 0.003 --max-lump 0.03
+  gaphack input.fasta --min-split-mismatches 4 --max-lump-mismatches 16
   gaphack input.fasta --export-metrics gap_analysis.json -v
   gaphack input.fasta --target seeds.fasta    # Target mode: grow cluster from seeds.fasta
         """

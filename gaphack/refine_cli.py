@@ -646,7 +646,7 @@ Examples:
 
   # Refine vsearch output with custom thresholds, in whole mismatches
   gaphack-refine --input-dir vsearch_clusters/ --output-dir refined/ \\
-                 --min-split-mismatches 5 --max-lump-mismatches 15 --close-mismatches 18
+                 --min-split-mismatches 4 --max-lump-mismatches 15 --close-mismatches 18
 
   # Preserve original cluster IDs (no renumbering)
   gaphack-refine --input-dir clusters/ --output-dir refined/ --preserve-ids

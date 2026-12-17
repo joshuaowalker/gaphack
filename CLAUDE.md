@@ -40,7 +40,7 @@ This file contains development notes and future considerations for the gapHACk p
   fixed-threshold layers downstream.
 
 ### Testing
-- **Test suite**: about 830 tests, most of them unit tests on small constructed inputs; see
+- **Test suite**: about 1,040 tests, most of them unit tests on small constructed inputs; see
   [Testing Infrastructure](#testing-infrastructure)
 - **Real biological data**: Russula ITS subsets in `tests/test_data/`, 1,429 sequences in `examples/data/`
 - **Quality and speed are not checked by the suite.** They are measured by a fidelity
@@ -233,11 +233,12 @@ touch" (a real value: on whole-mismatch distances a measured gap of exactly 0 is
   against 0.21). Kept as it is; what changed is that such a page reports no gap.
 - **Full mode** (`GapOptimizedClustering`, `HistogramGapClustering`) reports `None` for one cluster
   (no pairs between) and, with the global gap, for all singletons (no pairs within); the local gap
-  gives a single sequence a width of 0, so its all-singletons gap is a number
-  (`_gap_is_undefined`). The conversion is at the output only (`gap_history`, `json_safe_config`):
-  inside, the 0.0 of `GapCalculator`'s empty metrics and of `len(clusters) <= 1` in the local gap
-  still competes, so merges and results are unchanged (gaphack and gaphack-refine outputs compared
-  with 0.8.0 on the Russula 100 and 500 subsets: identical).
+  gives a single sequence a width (the presumed width since 0.8.1, 0 before), so its all-singletons
+  gap is a number (`_gap_is_undefined`). The conversion is at the output only (`gap_history`,
+  `json_safe_config`): inside, the 0.0 of `GapCalculator`'s empty metrics and of
+  `len(clusters) <= 1` in the local gap still competes, so the conversion changed no merge or
+  result (gaphack and gaphack-refine outputs compared with 0.8.0 on the Russula 100 and 500
+  subsets when it was made, 5707350: identical).
 - **gaphack-refine maps `None` back to 0.0** in `apply_full_gaphack_to_scope_with_metadata`, so its
   statistics are as before; all singletons still trigger the fallback cut (`best_gap is None`).
   Divergence between gaphack-refine and the other tools is acceptable; between gaphack, target
@@ -615,7 +616,7 @@ The `ProcessingStageInfo` dataclass (`refinement_types.py`) provides comprehensi
 ## Testing Infrastructure
 
 ### Test Suite
-`pytest` runs about 830 tests in one to two minutes. Most are unit tests on small constructed
+`pytest` runs about 1,040 tests in two to four minutes. Most are unit tests on small constructed
 inputs; about 20 carry `@pytest.mark.integration` and run a command or the refinement loop on
 a Russula subset. The suite needs SPOA, vsearch and BLAST+ on the PATH (tests that need a
 missing program are skipped or fail, depending on the test).

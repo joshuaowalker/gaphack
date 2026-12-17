@@ -727,7 +727,7 @@ class GapOptimizedClustering:
             alpha: Parsimony parameter for local gap - controls cluster count preference (default 0.0)
                    Only used when gap_method='local'. 0.0 = no parsimony (maximize total gap),
                    1.0 = strong parsimony (mean gap per cluster), 0.5 = moderate balance.
-            tie_break_epsilon: Gap-score quantum for merge tie-breaking (default 0.0 = off).
+            tie_break_epsilon: Gap-score quantum for merge tie-breaking (default "auto"; 0.0 = off).
                    When > 0, candidate merges whose gap scores fall in the same
                    epsilon-wide bucket are ranked by smaller merge distance. This
                    resolves knife-edge near-ties in favor of merging clusters that
@@ -837,7 +837,11 @@ class GapOptimizedClustering:
         members = [groups[k] for k in keys]
         rows = [group[0] for group in members]
         matrix = np.asarray(distance_matrix)[np.ix_(rows, rows)]
-        found, lone, info = self.cluster(matrix, normalization_length)
+        self._log_unit = " of distinct sequences" if len(members) < len(sequences) else ""
+        try:
+            found, lone, info = self.cluster(matrix, normalization_length)
+        finally:
+            self._log_unit = ""
         clusters = [sorted(i for slot in cluster for i in members[slot]) for cluster in found]
         singletons = []
         for slot in lone:
@@ -850,6 +854,9 @@ class GapOptimizedClustering:
         if 'clusters' in best:
             best['clusters'] = [sorted(i for slot in cluster for i in members[slot]) for cluster in best['clusters']]
         info['distinct_sequences'] = len(members)
+        if len(members) < len(sequences):
+            self.logger.info(f"In records ({len(sequences)}, {len(members)} distinct): {len(clusters)} clusters "
+                             f"{[len(c) for c in clusters]} and {len(singletons)} singletons")
         return clusters, sorted(singletons), info
 
     def cluster(self, distance_matrix: np.ndarray,
@@ -1115,9 +1122,10 @@ class GapOptimizedClustering:
         # Report cluster size summary
         if final_clusters:
             cluster_sizes = [len(cluster) for cluster in final_clusters]
-            self.logger.info(f"{len(final_clusters)} clusters {cluster_sizes} and {len(singletons)} singletons")
+            self.logger.info(f"{len(final_clusters)} clusters {cluster_sizes} and {len(singletons)} singletons"
+                             f"{getattr(self, '_log_unit', '')}")
         elif singletons:
-            self.logger.info(f"No clusters formed, {len(singletons)} singletons")
+            self.logger.info(f"No clusters formed, {len(singletons)} singletons{getattr(self, '_log_unit', '')}")
         
         # Convert sets to lists for JSON serialization
         gap_metrics = best_config['gap_metrics']
