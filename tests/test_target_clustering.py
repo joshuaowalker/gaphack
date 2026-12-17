@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 import tempfile
 from pathlib import Path
 
-from gaphack.target_clustering import TargetModeClustering, ranked_gap
+from gaphack.target_clustering import TargetModeClustering, prominent_peaks, ranked_gap
 from gaphack.distance_providers import PrecomputedDistanceProvider
 
 
@@ -578,3 +578,64 @@ class TestPresumedWidth:
         assert step['merged_sequence'] == 2 and step['merged_group'] == [2, 3, 4]
         assert step['target_cluster_size'] == 5 and step['remaining_count'] == 1
         assert sorted(metrics['best_config']['target_cluster']) == [0, 1, 2, 3, 4]
+
+
+class TestAlternatives:
+    """Other groupings with a barcode gap along the growth path (gaphack-blast's alt_gaps)."""
+
+    L = 600.0
+
+    def test_prominent_peaks(self):
+        assert prominent_peaks([16, 8.4, 5, 4, -2], 1) == [0]              # falling: one peak
+        assert prominent_peaks([5, -3, -4, 11], 1) == [0, 3]               # a deep dip: two
+        assert prominent_peaks([5, 4.5, 5.2, -1], 1) == [2]                # a wobble is no peak of its own
+        assert prominent_peaks([3, 3, 3, 0], 1) == [2]                     # a plateau's last
+        assert prominent_peaks([0.5, -1, 0.8], 1) == []                    # below the bar
+        assert prominent_peaks([], 1) == []
+
+    def _cluster(self, positions, sequences=None, **settings):
+        x = np.array(positions, dtype=float)
+        matrix = np.abs(x[:, None] - x[None, :]) / self.L
+        clustering = TargetModeClustering(min_split=(6 + 1e-6) / self.L, max_lump=(12 + 1e-6) / self.L,
+                                          show_progress=False, alternative_min_gap=(1 - 1e-6) / self.L,
+                                          **settings)
+        return clustering.cluster(PrecomputedDistanceProvider(matrix), [0], sequences)
+
+    def test_not_reported_unless_asked(self):
+        x = np.array([0, 13, 13.5, 14, 14.5, 40], dtype=float)
+        clustering = TargetModeClustering(min_split=(6 + 1e-6) / self.L, max_lump=(12 + 1e-6) / self.L,
+                                          show_progress=False)
+        _, _, info = clustering.cluster(PrecomputedDistanceProvider(np.abs(x[:, None] - x[None, :]) / self.L), [0])
+        assert 'alternatives' not in info
+
+    def test_a_grouping_inside_the_query_cluster(self):
+        # The query with an identical copy and a record 0.5 away, then a group 8-9 away, and something
+        # far: the widest gap takes in the group; the query's own records are the alternative inside
+        positions = [0, 0, 0.5, 8, 8.5, 9, 30]
+        names = ["Q", "Q", "R", "A", "B", "C", "Z"]
+        cluster, _, info = self._cluster(positions, names)
+        assert sorted(cluster) == [0, 1, 2, 3, 4, 5]
+        [alt] = info['alternatives']
+        assert alt['relation'] == 'inside' and not alt['beyond_max_lump']
+        assert sorted(alt['target_cluster']) == [0, 1, 2]           # the copy comes with its group
+        # P5 between (7.5, 8, 8, 8.5, ...) is 7.675, less the presumed width of 3
+        assert alt['gap_size'] == pytest.approx((7.675 - 3) / self.L, abs=1e-9)
+
+    def test_a_grouping_around_it_beyond_max_lump(self):
+        # A lone query 13 from a tight group: within max-lump the query stands alone; past it, the
+        # query and the group together are marked out by the far sequence
+        positions = [0, 13, 13.5, 14, 14.5, 40]
+        cluster, _, info = self._cluster(positions)
+        assert cluster == [0] and info['alternatives'] == []
+        cluster, _, info = self._cluster(positions, alternatives_max_lump=(24 + 1e-6) / self.L)
+        assert cluster == [0]                                         # the choice stays within max-lump
+        [alt] = info['alternatives']
+        assert alt['relation'] == 'around' and alt['beyond_max_lump']
+        assert sorted(alt['target_cluster']) == [0, 1, 2, 3, 4]
+        assert all(step.get('beyond_max_lump') for step in info['gap_history'])
+
+    def test_settings_are_checked(self):
+        with pytest.raises(ValueError):
+            TargetModeClustering(alternative_min_gap=0)
+        with pytest.raises(ValueError):
+            TargetModeClustering(max_lump=0.02, alternatives_max_lump=0.01)

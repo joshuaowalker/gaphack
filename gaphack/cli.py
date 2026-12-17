@@ -127,6 +127,15 @@ Examples:
              'min-split, 3 on full ITS; need not be whole). Identical sequences are always counted once'
     )
     parser.add_argument(
+        '--alt-gaps-max-lump-mismatches',
+        type=int,
+        default=None,
+        metavar='N',
+        help='Target mode: also look for other groupings of the targets with a barcode gap up to N '
+             'mismatches, beyond --max-lump-mismatches (default: only within max-lump). They are '
+             'logged and exported with --export-metrics; the target cluster never goes beyond max-lump'
+    )
+    parser.add_argument(
         '--min-split',
         type=float,
         default=None,
@@ -267,6 +276,13 @@ Examples:
     if not args.target and args.gap_method == 'local' and args.target_percentile != 95:
         logging.error("Error: --target-percentile can only be used with --gap-method global or --target. "
                      "Local gap uses hardcoded multi-percentile calculation [90, 95, 100].")
+        sys.exit(1)
+
+    if args.alt_gaps_max_lump_mismatches is not None and not args.target:
+        logging.error("Error: --alt-gaps-max-lump-mismatches can only be used with --target")
+        sys.exit(1)
+    if args.alt_gaps_max_lump_mismatches is not None and args.alt_gaps_max_lump_mismatches < 0:
+        logging.error("Error: --alt-gaps-max-lump-mismatches must be 0 or more")
         sys.exit(1)
 
     if args.presumed_width_mismatches is not None:
@@ -475,11 +491,22 @@ Examples:
             presumed_width = thresholds.presumed_width(args.presumed_width_mismatches)
             logging.info(f"Presumed width: {thresholds.presumed_width_mismatches(args.presumed_width_mismatches):g} "
                          f"mismatches ({presumed_width:.6f})")
+            from .refine_distances import mismatch_threshold
+            from .refine_nogap import MERGE_MIN_GAP
+            alternatives_max_lump = None
+            if args.alt_gaps_max_lump_mismatches is not None:
+                alternatives_max_lump = mismatch_threshold(args.alt_gaps_max_lump_mismatches, thresholds.length)
+                if alternatives_max_lump < thresholds.max_lump:
+                    logging.error(f"Error: --alt-gaps-max-lump-mismatches ({args.alt_gaps_max_lump_mismatches}) "
+                                  f"must be at least max-lump ({thresholds.describe()})")
+                    sys.exit(1)
             clustering = TargetModeClustering(
                 min_split=thresholds.min_split,
                 max_lump=thresholds.max_lump,
                 target_percentile=args.target_percentile,
                 presumed_width=presumed_width,
+                alternative_min_gap=(MERGE_MIN_GAP - 1e-6) / thresholds.length,
+                alternatives_max_lump=alternatives_max_lump,
             )
 
             if args.distance_matrix:
@@ -509,6 +536,12 @@ Examples:
             finally:
                 if hasattr(distance_provider, 'close'):
                     distance_provider.close()
+            for alternative in metrics.get('alternatives', []):
+                gap = alternative['gap_size']
+                logging.info(f"Alternative grouping {alternative['relation']} the target cluster: "
+                             f"{len(alternative['target_cluster'])} sequences, gap "
+                             f"{'undefined' if gap is None else f'{gap * thresholds.length:.1f} mismatches'}"
+                             f"{' (beyond max-lump)' if alternative['beyond_max_lump'] else ''}")
             
             # Log optimization statistics
             if hasattr(distance_provider, 'get_cache_stats'):

@@ -1131,6 +1131,35 @@ class TestNearestCluster:
             assert gap.intra_lower_identity == pytest.approx(99.75)
             assert gap.gap_size_percent == pytest.approx(2.75)
 
+    def test_alt_gaps(self):
+        """The query, a record 1 away, a group 4-5 away and a far sequence (mismatches, length 100):
+        the query cluster takes in the group, and the query's own pair is an alternative inside."""
+        x = np.array([0, 1, 4, 5, 5, 20], dtype=float)
+        m = np.abs(x[:, None] - x[None, :]) / 100
+        analyzer = BlastAnalyzer(min_split_mismatches=1, max_lump_mismatches=8, show_progress=False)
+        with patch('gaphack.blast_analysis.PairwiseDistanceProvider', return_value=_MatrixProvider(m)):
+            result = analyzer.analyze([f"SEQ{i}" for i in range(6)], [f"seq{i}" for i in range(6)])
+        assert [s.index for s in result.sequences if s.in_query_cluster] == [0, 1, 2, 3, 4]
+        [alt] = result.alt_gaps
+        assert alt.member_indices == [0, 1] and alt.relation == "inside" and not alt.beyond_max_lump
+        # P5 between the pair and the rest is 3.35; the pair is taken as 1 wide (more than 0.5)
+        assert alt.gap_percent["p95"] == pytest.approx(2.35)
+        assert alt.gap_percent["p100"] == pytest.approx(2.0)
+        assert alt.lowest_identity_to_query == pytest.approx(99.0)
+        d = result.to_dict()
+        assert d["alt_gaps"][0]["size"] == 2 and d["alt_gaps"][0]["relation"] == "inside"
+        assert d["diagnostics"]["alt_gaps_max_lump_mismatches"] is None
+        assert json.loads(json.dumps(d)) == d
+        assert "inside the query cluster: 2 sequences, gap P95 2.35%, P100 2.00%" in format_text_output(result)
+
+    def test_alt_gaps_beyond_max_lump_must_reach_it(self):
+        analyzer = BlastAnalyzer(max_lump_mismatches=8, alt_gaps_max_lump_mismatches=5, show_progress=False)
+        x = np.array([0, 1, 4, 5, 5, 20], dtype=float)
+        with patch('gaphack.blast_analysis.PairwiseDistanceProvider',
+                   return_value=_MatrixProvider(np.abs(x[:, None] - x[None, :]) / 100)):
+            with pytest.raises(ValueError, match="at least max-lump"):
+                analyzer.analyze([f"SEQ{i}" for i in range(6)], [f"seq{i}" for i in range(6)])
+
     def test_not_requested_leaves_output_unchanged(self):
         result = self._analyze(_three_groups_matrix())
         assert result.nearest_cluster is None

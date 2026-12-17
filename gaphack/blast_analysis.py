@@ -11,6 +11,7 @@ from typing import List, Dict, Optional, Any, Tuple
 import numpy as np
 
 from .target_clustering import TargetModeClustering
+from .refine_nogap import MERGE_MIN_GAP
 from .distance_providers import (MSACachedDistanceProvider, PairwiseDistanceProvider,
                                  SubsetDistanceProvider)
 from .utils import MSAAlignmentError
@@ -156,6 +157,33 @@ class NearestClusterResult:
 
 
 @dataclass
+class AltGap:
+    """Another grouping of the query that a barcode gap marks out, besides the query cluster.
+
+    The query's cluster grows one sequence at a time, closest first, and every size along the
+    way is scored by its gap (all pairs within against all pairs across). The query cluster is
+    the size with the widest gap; an alternative is another peak of the gap, of at least one
+    mismatch and rising at least one mismatch above the dip that separates it from a wider gap.
+    The sizes nest, so an alternative lies inside the query cluster or around it.
+    """
+    member_indices: List[int]  # 0-based input positions, sorted
+    relation: str  # "inside" (fewer sequences than the query cluster) or "around" (more)
+    beyond_max_lump: bool  # only found by looking past max-lump (alt_gaps_max_lump_mismatches)
+    gap_percent: Dict[str, Optional[float]]  # the gap in identity points, "p<target>" and "p100"
+    lowest_identity_to_query: Optional[float]  # normalized identity % of the farthest member
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "size": len(self.member_indices),
+            "relation": self.relation,
+            "beyond_max_lump": self.beyond_max_lump,
+            "gap_percent": {k: _round_identity(v) for k, v in self.gap_percent.items()},
+            "lowest_identity_to_query": _round_identity(self.lowest_identity_to_query),
+            "member_indices": self.member_indices,
+        }
+
+
+@dataclass
 class SequenceResult:
     """Result for a single sequence in the BLAST analysis."""
     index: int  # 0-based position in input (index 0 is the query)
@@ -229,6 +257,10 @@ class BlastAnalysisResult:
     nearest_cluster_requested: bool = False
     nearest_cluster: Optional[NearestClusterResult] = None
 
+    # Other groupings of the query with a barcode gap, nearest the query first (see AltGap)
+    alt_gaps: List[AltGap] = field(default_factory=list)
+    alt_gaps_max_lump_mismatches: Optional[int] = None
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for JSON serialization."""
         round_identity = _round_identity
@@ -284,6 +316,9 @@ class BlastAnalysisResult:
                 }
             }
         }
+
+        result["alt_gaps"] = [alt.to_dict() for alt in self.alt_gaps]
+        result["diagnostics"]["alt_gaps_max_lump_mismatches"] = self.alt_gaps_max_lump_mismatches
 
         # Nearest-cluster output appears only when it was requested, so the default
         # output is unchanged; when requested, null marks "no nearest cluster found".
@@ -386,7 +421,8 @@ class BlastAnalyzer:
                  distance_method: str = "affine",
                  min_split_mismatches: Optional[int] = None,
                  max_lump_mismatches: Optional[int] = None,
-                 presumed_width_mismatches: Optional[float] = None):
+                 presumed_width_mismatches: Optional[float] = None,
+                 alt_gaps_max_lump_mismatches: Optional[int] = None):
         """
         Initialize the BLAST analyzer.
 
@@ -408,6 +444,10 @@ class BlastAnalyzer:
                 away: one record, identical records and records closer than this are treated
                 alike (default: half of min-split, 3 mismatches on full ITS; need not be whole).
                 Identical sequences are also counted once.
+            alt_gaps_max_lump_mismatches: Also look for other groupings of the query with a
+                barcode gap (alt_gaps) up to this many mismatches, beyond max-lump; they are
+                flagged beyond_max_lump. Default: only within max-lump. The query cluster itself
+                never goes beyond max-lump.
             target_percentile: Percentile for linkage and gap optimization
                 (default: 95, as in gaphack --target; 100 is complete linkage, the default
                 before 0.8.0)
@@ -444,6 +484,9 @@ class BlastAnalyzer:
         from .refine_thresholds import check_presumed_width
         self.presumed_width_mismatches = (None if presumed_width_mismatches is None
                                           else check_presumed_width(presumed_width_mismatches))
+        from .refine_thresholds import _whole_count
+        self.alt_gaps_max_lump_mismatches = _whole_count("alt_gaps_max_lump_mismatches",
+                                                         alt_gaps_max_lump_mismatches)
         if not 1 <= target_percentile <= 100:
             raise ValueError("target_percentile must be between 1 and 100")
 
@@ -463,6 +506,33 @@ class BlastAnalyzer:
         except ValueError:
             return None, None, self.min_split_mismatches, self.max_lump_mismatches
         return (*thresholds.reported, thresholds.min_split_mismatches, thresholds.max_lump_mismatches)
+
+    def _alternatives_max_lump(self, thresholds) -> Optional[float]:
+        """How far to look for alt_gaps, as a distance (None: max-lump)."""
+        count = self.alt_gaps_max_lump_mismatches
+        if count is None:
+            return None
+        from .refine_distances import mismatch_threshold
+        cutoff = mismatch_threshold(count, thresholds.length)
+        if cutoff < thresholds.max_lump:
+            raise ValueError(f"alt_gaps_max_lump_mismatches ({count}) must be at least max-lump "
+                             f"({thresholds.describe()})")
+        return cutoff
+
+    def _alt_gaps(self, metrics: Dict, identities_to_query: Dict) -> List[AltGap]:
+        alternatives = []
+        for alt in metrics.get('alternatives', []):
+            members = sorted(alt['target_cluster'])
+            identities = [identities_to_query.get(i, {}).get('normalized') for i in members if i != 0]
+            identities = [x for x in identities if x is not None and not np.isnan(x)]
+            gap = {}
+            for p in sorted({self.target_percentile, 100}):
+                value = alt['gap_metrics'].get(f'p{p}', {}).get('gap_size')
+                gap[f"p{p}"] = None if value is None else 100.0 * value
+            alternatives.append(AltGap(member_indices=members, relation=alt['relation'],
+                                       beyond_max_lump=alt['beyond_max_lump'], gap_percent=gap,
+                                       lowest_identity_to_query=min(identities) if identities else None))
+        return alternatives
 
     def _identity_ceiling(self, thresholds) -> float:
         """100% less the presumed width: the highest identity a cluster's spread is taken at."""
@@ -526,7 +596,9 @@ class BlastAnalyzer:
             max_lump=thresholds.max_lump,
             target_percentile=self.target_percentile,
             show_progress=self.show_progress,
-            presumed_width=thresholds.presumed_width(self.presumed_width_mismatches)
+            presumed_width=thresholds.presumed_width(self.presumed_width_mismatches),
+            alternative_min_gap=(MERGE_MIN_GAP - 1e-6) / thresholds.length,
+            alternatives_max_lump=self._alternatives_max_lump(thresholds)
         )
 
         target_cluster, remaining, metrics = clustering.cluster(
@@ -648,7 +720,9 @@ class BlastAnalyzer:
             target_percentile=self.target_percentile,
             nearest_cluster_requested=self.find_nearest_cluster,
             nearest_cluster=nearest,
-            distance_method=self.distance_method
+            distance_method=self.distance_method,
+            alt_gaps=self._alt_gaps(metrics, identities_to_query),
+            alt_gaps_max_lump_mismatches=self.alt_gaps_max_lump_mismatches
         )
 
     def _closest_outsider(self,
@@ -1146,6 +1220,21 @@ def format_text_output(result: BlastAnalysisResult) -> str:
 
     lines.append("")
 
+    if result.alt_gaps:
+        lines.append("-" * 40)
+        lines.append("Alternative Groupings")
+        lines.append("-" * 40)
+        lines.append("Other sizes of the query's cluster with a barcode gap, nearest the query first:")
+        for alt in result.alt_gaps:
+            gaps = ", ".join(f"{k.upper()} {v:.2f}%" if v is not None else f"{k.upper()} N/A"
+                             for k, v in alt.gap_percent.items())
+            lowest = (f", lowest identity to query {alt.lowest_identity_to_query:.2f}%"
+                      if alt.lowest_identity_to_query is not None else "")
+            where = " (beyond max-lump)" if alt.beyond_max_lump else ""
+            lines.append(f"  {alt.relation} the query cluster: {len(alt.member_indices)} sequences, "
+                         f"gap {gaps}{lowest}{where}")
+        lines.append("")
+
     # Sequence classifications
     lines.append("-" * 40)
     lines.append("Sequence Classifications")
@@ -1175,6 +1264,8 @@ def format_text_output(result: BlastAnalysisResult) -> str:
     if result.presumed_width_mismatches is not None:
         lines.append(f"presumed_width: {result.presumed_width_mismatches:g} mismatches "
                      f"({result.presumed_width:.5f})")
+    if result.alt_gaps_max_lump_mismatches is not None:
+        lines.append(f"alt_gaps_max_lump: {result.alt_gaps_max_lump_mismatches} mismatches")
     if result.target_percentile is not None:
         lines.append(f"target_percentile: {result.target_percentile}")
     lines.append(f"Normalization length: {result.normalization_length} bp")

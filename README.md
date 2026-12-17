@@ -515,6 +515,9 @@ The query's cluster grows as in `gaphack --target`, with the same defaults: a hi
   chosen by a barcode gap, and the identities to the query separate its members from the rest)
 - `gap_size_percent`: Magnitude of the barcode gap, with the query cluster taken as at least the
   presumed width wide (`null` when no hit lies outside the query cluster)
+- `alt_gaps`: other groupings of the query with a barcode gap, nearest the query first (usually
+  none): for example the query's own records inside a wider query cluster.
+  `--alt-gaps-max-lump-mismatches N` also looks past max-lump, up to N mismatches
 - `nearest_cluster` (with `--nearest-cluster`): the cluster grown from the closest
   sequence outside the query cluster, and the barcode gap between the two at P90, P95 and P100
 
