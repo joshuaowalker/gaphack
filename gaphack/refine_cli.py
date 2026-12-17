@@ -718,7 +718,7 @@ def main():
     # Algorithm parameters
     parser.add_argument('--min-split-mismatches', type=_mismatch_count, default=None, metavar='N',
                        help='Sequences up to N mismatches apart merge before the gap search; '
-                            '0 merges only identical sequences (default: 4 at median lengths of '
+                            '0 merges only identical sequences (default: 5 at median lengths of '
                             '500-699 bp, scaled with length outside that range)')
     parser.add_argument('--max-lump-mismatches', type=_mismatch_count, default=None, metavar='N',
                        help='Clusters farther apart than N mismatches are never merged (default: '
@@ -731,7 +731,7 @@ def main():
                        help='No cluster is taken as narrower than W mismatches, so a single sequence '
                             'is treated like a few near-identical ones: it is placed in its nearest '
                             'cluster only if no barcode gap separates them, and can otherwise stand '
-                            'as a cluster of its own (default: min-split less half a mismatch, 3.5 at '
+                            'as a cluster of its own (default: min-split less half a mismatch, 4.5 at '
                             'the default min-split; need not be whole)')
     parser.add_argument('--fallback-cut-mismatches', type=_mismatch_count, default=None, metavar='N',
                        help='Where no way of splitting a neighborhood shows a barcode gap, clusters '

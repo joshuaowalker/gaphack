@@ -130,7 +130,8 @@ def cut_at(matrix: np.ndarray, cutoff: float, percentile: int = 95,
     """Cluster by gapHACk's fast merge alone, run up to ``cutoff``: (clusters, singletons).
 
     With min_split = max_lump there is no room for gap optimization, so this is percentile
-    complete linkage stopped at the cutoff.
+    complete linkage stopped at the cutoff; the gap rules (ties, presumed width) have nothing to
+    decide, so the rules of 0.8.0 are kept here.
     """
     from .core import PREVIOUS_GAP_RULES
     from .gap_histogram import HistogramGapClustering

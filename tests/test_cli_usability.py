@@ -528,7 +528,7 @@ class TestRefineLibraryFollowsTheCommand:
 
         refined, info = refine_clusters(clusters, [str(r.seq) for r in records], [r.id for r in records])
         assert {frozenset(members) for members in refined.values()} == from_command
-        assert info.summary_stats["thresholds"]["min_split_mismatches"] == 4
+        assert info.summary_stats["thresholds"]["min_split_mismatches"] == 5
         assert info.summary_stats["thresholds"]["fallback_cut_mismatches"] == 8
 
     def test_fractions_with_the_default_configuration_say_what_to_do(self):

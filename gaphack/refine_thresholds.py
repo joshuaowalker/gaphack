@@ -9,19 +9,23 @@ lengths outside that range the defaults scale with the length, which keeps the p
 stand for. Counts given explicitly are always used as given.
 
 ``MismatchThresholds`` holds gaphack-refine's five counts. ``resolve_core_thresholds`` gives
-the two of gaphack and gaphack-blast, whose defaults differ (min-split 6, not 4).
+the two of gaphack and gaphack-blast, whose defaults differ (min-split 6, not 5).
 """
 import numbers
 from dataclasses import dataclass
 from typing import Dict, Optional, Tuple
 
+from .core import PREVIOUS_GAP_RULES, REFINE_GAP_RULES
 from .refine_distances import mismatch_threshold
 
 # Median lengths where the defaults apply as they are
 FULL_ITS_LENGTHS = (500, 699)
 # The length the default counts are scaled from at other median lengths
 REFERENCE_LENGTH = 600
-DEFAULT_MIN_SPLIT = 4
+# 4 until 0.8.1. With the presumed width and gap ties of 0.8.1, agreement with curated names fell at
+# min-split 2 to 4 and held from 5 up, and 5 then beat 4 on both halves of the family sweep's 85 ITS
+# sets (per-name F1 +0.003, about 60-80 fewer supertree clades cut per half)
+DEFAULT_MIN_SPLIT = 5
 DEFAULT_MAX_LUMP = 12
 DEFAULT_PLACEMENT_MARGIN = 4
 # Where a scope is cut when no way of splitting it shows a barcode gap. On ITS test sets of
@@ -46,7 +50,7 @@ class ThresholdError(ValueError):
 
 # gaphack and gaphack-blast. Nothing follows their fast merge (gaphack-refine cuts gapless
 # neighborhoods at 8 and merges what no gap separates), so they want a higher min-split than
-# its 4: on 17 ITS test groups results were steady from 5 to 8, and two close species merged at 9
+# its 5: on 17 ITS test groups results were steady from 5 to 8, and two close species merged at 9
 CORE_DEFAULT_MIN_SPLIT = 6
 CORE_DEFAULT_MAX_LUMP = 12
 # The fractions these counts replaced. Used for a threshold left out when the other is given
@@ -200,6 +204,9 @@ class ResolvedThresholds:
     # singleton is placed only if no barcode gap separates it from its nearest cluster, and the
     # split pass tests lone records like other parts. None keeps the rules of 0.8.0
     presumed_width: Optional[float] = None
+    # Scopes and the split pass compare gaps within core.GAP_TIE_TOLERANCE (since 0.8.1); False
+    # compares them exactly, as 0.8.0 did
+    gap_tie_tolerance: bool = False
 
     @property
     def min_split_cutoff(self) -> float:
@@ -252,6 +259,11 @@ class ResolvedThresholds:
         """The presumed width for distances normalized by ``length`` (None: not used)."""
         return None if self.presumed_width is None else self.presumed_width / length
 
+    @property
+    def gap_rules(self) -> Dict[str, object]:
+        """The gap rules for GapOptimizedClustering in scopes and the split pass."""
+        return dict(REFINE_GAP_RULES if self.gap_tie_tolerance else PREVIOUS_GAP_RULES)
+
     def scope_merge_gap(self, length: int) -> Optional[float]:
         """After the fallback cut, two clusters with a barcode gap below this are merged
         (None: no merging). Compared with < on a difference of distances, so it sits just below
@@ -264,7 +276,8 @@ class ResolvedThresholds:
                 "placement_margin_mismatches": self.placement_margin,
                 "fallback_cut_mismatches": self.fallback_cut,
                 "fallback_merge": self.fallback_merge,
-                "presumed_width_mismatches": self.presumed_width}
+                "presumed_width_mismatches": self.presumed_width,
+                "gap_tie_tolerance": self.gap_tie_tolerance}
 
 
 @dataclass(frozen=True)
@@ -295,12 +308,14 @@ class MismatchThresholds:
             raise ThresholdError("Give close or legacy_close_fraction, not both")
 
     def for_length(self, length: int, with_fallback: bool = True,
-                   with_merge: bool = False, with_presumed_width: bool = True) -> ResolvedThresholds:
+                   with_merge: bool = False, with_presumed_width: bool = True,
+                   with_tie_tolerance: bool = True) -> ResolvedThresholds:
         """The counts for a data set with this median length.
 
         ``with_fallback=False`` leaves the fallback cut out (``fallback_cut`` is None).
         ``with_merge`` turns on the merge that follows the fallback cut; it needs the cut.
         ``with_presumed_width=False`` leaves the presumed width out (the rules of 0.8.0).
+        ``with_tie_tolerance=False`` compares gaps exactly (the rules of 0.8.0).
         """
         if with_merge and not with_fallback:
             raise ValueError("The merge of clusters without a barcode gap follows the fallback cut: "
@@ -340,4 +355,4 @@ class MismatchThresholds:
         return ResolvedThresholds(length, min_split, max_lump, close, margin,
                                   scaled_defaults=uses_default and not in_range,
                                   fallback_cut=fallback_cut, fallback_merge=with_merge,
-                                  presumed_width=presumed_width)
+                                  presumed_width=presumed_width, gap_tie_tolerance=with_tie_tolerance)

@@ -34,7 +34,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   ties to the more merged configuration (`gap_ties`). Measured against the rules before 0.8.1 on
   the 97 regions (two halves of the data): per-name F1 -0.0049 / -0.0055 (intervals include 0),
   well-supported supertree clades cut 196 -> 171 / 158 -> 131, about 115 fewer clusters per
-  half. `gaphack-refine` keeps the earlier rules for now (`PREVIOUS_GAP_RULES` in `core.py`).
+  half. `gaphack-refine` has its own rule (see below).
+- **`gaphack-refine`: default min-split 5 mismatches (was 4), and gaps within rounding are equal.**
+  Its scopes and split pass compare gaps within `GAP_TIE_TOLERANCE`, keeping ties with the earlier,
+  less merged configuration (`core.REFINE_GAP_RULES`; ties to the merged one changed more and did
+  no better here). With these rules and the presumed width, the family sweep's 20 settings were
+  run again on its 170 halves: agreement with names fell at min-split 2 to 4 and held from 5 up,
+  and 5 beat 4 on both halves (per-name F1 +0.0030 / +0.0034, well-supported supertree clades cut
+  -83 / -61, every interval clear of zero). Against 0.8.0's command: per-name F1 +0.0014 / +0.0023,
+  clades cut 1,048 -> 1,024 / 1,087 -> 1,045. The presumed width follows the min-split (4.5).
+  `RefinementConfig(gap_tie_tolerance=False)` compares exactly; `--min-split-mismatches 4` gives
+  the old threshold; `RefinementConfig.previous_algorithm()` is unchanged.
+- **Checked once on three families kept out of all tuning** (Psathyrellaceae, Hydnaceae,
+  Xylariaceae; every tool at its defaults, 0.8.1 against 0.8.0, by rules fixed before the runs).
+  Nothing is worse beyond its interval. `gaphack-refine`: per-name F1 -0.0065 (-0.0147 to
+  +0.0002), well-supported clades cut 117 -> 106 of 2,940; min-split 5 against 4 under the new
+  rules -0.0021 (-0.0082 to +0.0034). Full mode, 5 groups: +0.0019, clades 14 -> 13. Target mode,
+  240 pages: -0.0032 (-0.0094 to +0.0013) at P95, -0.0005 at P100. The cost to names comes from
+  the presumed width (small names with one member left apart in `gaphack-refine`, two queries in
+  target mode); per-name F1 does not count the single-sequence names it protects (lumped 22.7% ->
+  18.7% in `gaphack-refine`).
 - **Target mode gives a tie between equal gaps to the larger cluster, as its rule says, not to
   rounding.** The same gap reached by different arithmetic can differ in the last digits (about
   1e-16), and gaps were compared exactly, so rounding often decided a tie for the smaller cluster.
@@ -45,7 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of the tied sizes: per-name F1 +0.0002 / +0.0004 at P95 and +0.0000 / +0.0006 at P100, and on
   the changed pages the query cluster cuts a well-supported supertree clade about half as often
   (P95: 65% / 77% of them before, 33% / 50% after). `TargetModeClustering(gap_tie_tolerance=0)`
-  compares exactly, as before. Full mode is unchanged so far.
+  compares exactly, as before. Full mode follows (see above).
 - **A single sequence is treated like a few near-identical ones (presumed width).** A barcode gap
   compares a cluster's spread with its distance to the rest, and one sequence has no spread to
   measure, so each tool used a convention that two identical records escaped: whether a specimen
@@ -61,7 +80,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     of pages (two halves of the data); now 3.5% / 1.1%, the same as with a real second record.
     The query cluster of ordinary pages changes on 14 and 4 of about 2,800 per half. The JSON
     diagnostics gain `presumed_width` and `presumed_width_mismatches`.
-  - **`gaphack-refine`**: min-split less half a mismatch (3.5). A singleton is placed in its
+  - **`gaphack-refine`**: min-split less half a mismatch (4.5 at its new default min-split of 5;
+    measured at 4, where it is 3.5). A singleton is placed in its
     nearest cluster only if no barcode gap of a mismatch or more separates them; otherwise it
     stands as a cluster of its own. The split pass tests lone records like other parts, and the
     merge of clusters without a barcode gap takes no cluster as narrower than the width
@@ -71,7 +91,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `RefinementConfig(presumed_width=False)` keeps the rules of 0.8.0.
   - The defaults come from the data: a named sequence's nearest relative of the same name is 0 or
     1 mismatch away for 80% of sequences and within 3 for 90%. Full mode (`gaphack` without
-    `--target`) is unchanged so far.
+    `--target`) follows with the local gap (see above).
 - **Target mode no longer discards a cluster because of a later merge within min-split.**
   `gaphack --target` and `gaphack-blast` choose the size with the widest gap among those that
   leave no sequence within min-split outside. Since 0.7.2 that was enforced by excluding every
