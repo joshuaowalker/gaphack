@@ -165,6 +165,8 @@ P95 linkage and gap (that changed 5-7% of pages, more than the width convention 
   `_cluster_distinct`, the floor in `_calculate_target_gap_metrics`): half of min-split, 3 mismatches
   at the core defaults. `CoreThresholds.presumed_width()` gives it from the counts; gaphack-blast and
   `gaphack --target` take `--presumed-width-mismatches`. `presumed_width=None` is the rule of 0.8.0.
+  `gaphack --target` writes the target cluster as `cluster_001` even when it is the seed alone
+  (`cli.py`; before, a lone seed went into the unclustered file with the rest).
 - **gaphack-refine** (`MismatchThresholds.presumed_width`, default min-split less half a mismatch,
   4.5 at the default min-split of 5 since 0.8.1, measured at 3.5 below; `RefinementConfig(presumed_width=False)`
   and `previous_algorithm()` turn it off): singleton

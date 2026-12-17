@@ -88,6 +88,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The defaults come from the data: a named sequence's nearest relative of the same name is 0 or
     1 mismatch away for 80% of sequences and within 3 for 90%. Full mode (`gaphack` without
     `--target`) follows with the local gap (see above).
+- **`gaphack --target` writes a seed that stands on its own as the target cluster.** A target
+  cluster of one sequence went into the `unclustereds` file with every sequence outside it, and
+  no `cluster_001` file was written (in TSV, the seed was `unclustered`). With the presumed width
+  (below) a lone seed is a result like any other, so it is now `cluster_001` (`cluster_1` in TSV).
+  The log gives the size of the target cluster.
 - **Target mode no longer discards a cluster because of a later merge within min-split.**
   `gaphack --target` and `gaphack-blast` choose the size with the widest gap among those that
   leave no sequence within min-split outside. Since 0.7.2 that was enforced by excluding every
