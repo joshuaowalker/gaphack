@@ -121,10 +121,11 @@ Examples:
         type=float,
         default=None,
         metavar='W',
-        help='Target mode: the width presumed for a target cluster too tight to show its own (a '
-             'lone target, or identical or near-identical records). No target cluster is taken as '
-             'narrower, so one record and a few close records are treated alike (default: half of '
-             'min-split, 3 on full ITS; need not be whole). Identical sequences are always counted once'
+        help='The width presumed for a cluster too tight to show its own (a single sequence, or '
+             'identical or near-identical records): no cluster is taken as narrower, so one record '
+             'and a few close records are treated alike. Target mode and the local gap (default: '
+             'half of min-split, 3 on full ITS; need not be whole). Identical sequences are always '
+             'counted once'
     )
     parser.add_argument(
         '--alt-gaps-max-lump-mismatches',
@@ -286,8 +287,9 @@ Examples:
         sys.exit(1)
 
     if args.presumed_width_mismatches is not None:
-        if not args.target:
-            logging.error("Error: --presumed-width-mismatches can only be used with --target")
+        if not args.target and args.gap_method == 'global':
+            logging.error("Error: --presumed-width-mismatches is used by target mode and the local gap; "
+                          "the global gap pools the distances within all clusters and has no per-cluster width")
             sys.exit(1)
         from .refine_thresholds import ThresholdError, check_presumed_width
         try:
@@ -572,6 +574,7 @@ Examples:
                 gap_method=args.gap_method,
                 alpha=args.alpha,
                 tie_break_epsilon=args.tie_break_epsilon,
+                presumed_width=thresholds.presumed_width(args.presumed_width_mismatches),
             )
 
             # Normalization length (median input length) lets tie_break_epsilon="auto"
@@ -580,8 +583,10 @@ Examples:
             if not args.distance_matrix and sequences:
                 normalization_length = int(np.median([len(s) for s in sequences]))
 
+            # With the sequences, identical ones count once and the rows are clustered in
+            # content order, so the result does not depend on input order
             clusters, singletons, metrics = clustering.cluster(
-                distance_matrix, normalization_length=normalization_length)
+                distance_matrix, normalization_length=normalization_length, sequences=sequences)
         
         # Results are already reported by core module, no need to repeat
         

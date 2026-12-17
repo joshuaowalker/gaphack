@@ -652,7 +652,7 @@ Releases before 0.8.0 ignored every homopolymer length difference, which is `--h
 Every command aligns each pair of sequences on its own by default (`--distance affine`): an affine-gap pairwise alignment with free end gaps, scored as above. A distance is the number of adjusted mismatches divided by the median length of the sequences in the run.
 
 - **A pair's mismatches depend only on the two sequences.** They are the same in `gaphack`, `gaphack-blast`, `gaphack-analyze` and `gaphack-refine`, whatever else is in the input and in whatever order
-- **Distances do not depend on input order.** The clusters still can, a little: where two merges are equally good, `gaphack` takes the one it meets first in the input. The 17 test groups described under [Default thresholds](#default-thresholds) split 42, 44 and 41 well-supported clades in three input orders
+- **Results do not depend on input order** (since 0.8.1). Before, where two merges were equally good, `gaphack` took the one it met first in the input: the 17 test groups described under [Default thresholds](#default-thresholds) split 42, 44 and 41 well-supported clades in three input orders, and on 97 test regions a shuffled input changed the result on 43. `gaphack` now clusters the sequences in content order, and identical sequences count once
 - **No external program is needed**
 - **It costs time.** A pair of full ITS sequences takes about 2.3 ms on one core. `gaphack` and `gaphack-analyze` align every pair, on all cores (`-t`). `gaphack --target` and `gaphack-blast` align only the pairs the growing cluster needs, about half the pairs of a page of BLAST hits; `gaphack-blast` does it in one process
 
@@ -734,7 +734,7 @@ The `RefinementConfig` and `refine_clusters` defaults of the library are those o
 | `--organism` | off | off | off | off |
 | `--min-split-mismatches` | 6 | 6 | | 4 |
 | `--max-lump-mismatches` | 12 | 12 | | 12 |
-| `--presumed-width-mismatches` | 3 (`--target` only) | 3 | | 3.5 |
+| `--presumed-width-mismatches` | 3 (target mode, local gap) | 3 | | 3.5 |
 | `--target-percentile` | 95 | 95 | | 95 |
 | `--gap-method` | local | | | global |
 | `-t`, `--threads` | every core | one process, by design | every core | every core |
@@ -927,7 +927,7 @@ Between `min_split` and `max_lump` (default: 12 mismatches, about 2%):
 |---|---|---|
 | `--min-split-mismatches` | 6 | Sequences and clusters up to this many mismatches apart are always merged |
 | `--max-lump-mismatches` | 12 | Clusters more than this many mismatches apart are never merged |
-| `--presumed-width-mismatches` | half of min-split (3) | Target mode: no query cluster is taken as narrower (see [Single Sequences](#single-sequences)); need not be whole |
+| `--presumed-width-mismatches` | half of min-split (3) | Target mode and the local gap: no cluster is taken as narrower (see [Single Sequences](#single-sequences)); need not be whole |
 
 These defaults are for full ITS (median lengths of 500 to 699 bp). At other median lengths they scale with the length, and a warning asks you to set counts for that locus. Counts you give are used as they are. gaphack-refine sets its thresholds the same way; its min-split is 4 (see [Thresholds in Mismatches](#thresholds-in-mismatches)).
 
@@ -947,7 +947,7 @@ The new default comes from a sweep of both thresholds at the new homopolymer set
 - **Full mode** (local gap) was run on 17 groups of 161 to 438 ITS sequences, 4,795 in all, from Russulaceae, Polyporales, Mycenaceae and Cortinariaceae. Each group is a whole clade of a supertree of the same sequences, so every finer clade lies inside one group; fewer clades split is better. With `--min-split 0.005 --max-lump 0.02`, the thresholds of 0.7.x, the same groups split 224 clades with SPOA distances and 136 with pairwise ones.
 - **Target mode** was run on 480 simulated BLAST result pages: 240 query sequences from the same four families, each with its 50 or 100 nearest sequences. With 0.005 the F1 was unchanged but the clusters were tighter (recall fell by 0.04).
 - **The range that works is wide.** Results were steady for a min-split of 5 to 8 mismatches. A max-lump of 12 or more made little difference on these groups; on the larger sweep described under [Thresholds by Family](#thresholds-by-family), 16 agreed less well with names than 12 in every tool. Higher values of min-split start to merge distinct species: the two close *Russula* species in `tests/test_data/russula_kat_oly_191.fasta` merge at 9 mismatches (at 10 with SPOA distances).
-- **Input order.** With SPOA distances the alignment depends on input order, and so do the results: three orders of the 17 groups split between 64 and 78 clades. With the default, three orders split 42, 44 and 41. On `tests/test_data/russula_diverse_500.fasta`, with the records sorted by identifier, agreement with the names in the headers (adjusted Rand index) is 0.943, 0.941 and 0.971 for the three columns.
+- **Input order.** With SPOA distances the alignment depends on input order, and so do the results: three orders of the 17 groups split between 64 and 78 clades. With the default, three orders split 42, 44 and 41 (before 0.8.1; `gaphack` now clusters in content order, and the input order no longer matters). On `tests/test_data/russula_diverse_500.fasta`, with the records sorted by identifier, agreement with the names in the headers (adjusted Rand index) is 0.943, 0.941 and 0.971 for the three columns.
 - **The thresholds were chosen on these same groups and pages**, so the table above is not a held-out check.
 
 A held-out check was made afterwards, once, on two families that took no part in any of these choices: Hymenogastraceae and Pezizales. The groups and pages were picked by the same rules: 7 groups of 240 to 427 sequences (2,230 in all) and 240 pages.

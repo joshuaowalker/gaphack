@@ -18,7 +18,7 @@ from typing import Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 
-from .core import GapOptimizedClustering
+from .core import PREVIOUS_GAP_RULES, GapOptimizedClustering
 from .refine_nogap import MERGE_MIN_GAP
 
 logger = logging.getLogger(__name__)
@@ -129,7 +129,7 @@ def gap_checked_split(clusters: Dict[str, List[str]], source, min_split: float, 
         found, singletons, _ = GapOptimizedClustering(
             min_split=min_split, max_lump=max_lump, target_percentile=target_percentile,
             show_progress=False, single_process=True, gap_method="local",
-            tie_break_epsilon=tie_break_epsilon,
+            tie_break_epsilon=tie_break_epsilon, **PREVIOUS_GAP_RULES,
         ).cluster(matrix, normalization_length=source.length)
         stats["tried"] += 1
         proposal = [[positions[j] for j in part] for part in found] + [[positions[j]] for j in singletons]

@@ -181,10 +181,14 @@ P95 linkage and gap (that changed 5-7% of pages, more than the width convention 
   the same protection, -0.0042). The library reproduces the experiment exactly: refine partitions
   identical on all 170 halves; target mode identical on every page once the experiment's fixed 3
   mismatches is replaced by the library's half of min-split, which scales below 500 bp.
-- **Not done: full mode.** Singletons enter its local gap with width 0 and its global gap not at all
-  (no pairs), so a floor means different things there; measure before adding it, and keep it
-  consistent with target mode. Also open: near-identical records that are not identical strings still
-  add weight to target mode's percentiles (the floor covers their width, not their weight).
+- **Full mode (0.8.1)**: the local gap floors widths at half of min-split
+  (`GapOptimizedClustering(presumed_width="half")`, `LocalGapCalculator(width_floor=)`, also in the
+  worker processes); a singleton used to be 0 wide there, which favoured singletons. The global gap
+  pools the distances within all clusters and has no per-cluster width, so it has no floor.
+  Identical sequences count once when the sequences are given. gaphack-refine keeps the old rules
+  (`PREVIOUS_GAP_RULES`) until it is tuned for the new ones.
+- **Still open**: near-identical records that are not identical strings still add weight to the
+  percentiles (the floor covers their width, not their weight).
 
 ### Target Mode: Which Configurations Are Candidates (Fixed in 0.8.1)
 Sequences within min_split always belong together, so target mode must not choose a configuration
@@ -235,7 +239,7 @@ touch" (a real value: on whole-mismatch distances a measured gap of exactly 0 is
   Divergence between gaphack-refine and the other tools is acceptable; between gaphack, target
   mode and gaphack-blast, keep the conventions the same.
 
-### Ties Between Equal Gaps (Target Mode Fixed in 0.8.1, Full Mode Not Yet)
+### Ties Between Equal Gaps (Fixed in 0.8.1; gaphack-refine Keeps the Old Rules for Now)
 The same gap reached by different arithmetic (percentile interpolation, differences of different
 distances) can differ by about 1e-16, and an exact comparison then decides a tie by rounding.
 Target mode's rule gives ties to the larger cluster; comparing exactly gave the smaller one often
@@ -245,10 +249,28 @@ where a gap is tested against 0 (`gap_exists`, gaphack-blast's `barcode_gap_foun
 mismatches over a length and percentiles interpolate in steps of 0.01-0.05 of a mismatch, so two
 different gaps differ by about 1e-5 or more. Measured 2026-12-16: per-name F1 level to slightly
 better (+0.0002 / +0.0004 at P95); on the changed pages the query cluster cuts a firm supertree clade
-about half as often. `gap_tie_tolerance=0` compares exactly. **Full mode** (`core.py`, `best_config`
-updated only on a strictly greater gap, so ties keep the earlier configuration) has the same
-exposure, and its result feeds gaphack-refine's scopes: fixing it changes refine results and
-needs its own measurement. Merge candidates there already bucket near ties (`tie_break_epsilon`).
+about half as often. `gap_tie_tolerance=0` compares exactly. **Full mode** (`core.py`) compares
+configuration gaps the same way since 0.8.1 (`_better_gap`), ties to the later, more merged
+configuration (`gap_ties="merged"`, like target mode's larger cluster; "split" keeps the earlier, as
+before). Merge candidates there already bucket near ties (`tie_break_epsilon`); what remains is
+decided in content order (see "Input order" below). gaphack-refine passes `PREVIOUS_GAP_RULES`
+until it is tuned for the new rules.
+
+### Full Mode Under the Rules of 0.8.1 (Measured 2026-12-16)
+The maintainer's process: make full mode consistent with target mode's fixes unless a serious regression
+shows, then tune gaphack-refine for them. On the family sweep's 97 full-mode regions (up to 300
+sequences, local gap, the command's defaults; halves A / B), against the rules before 0.8.1:
+- Tie tolerance alone: no change with ties to the earlier configuration, 1 cluster with ties to the
+  merged one. Content order alone: names +0.0012 / +0.0005. Before it, two shuffled input orders
+  changed the result on 23 of 54 and 20 of 43 regions; with it, none.
+- Width floor of 3 mismatches (local gap) alone: per-name F1 -0.0084 [-0.0199, +0.0000] / -0.0040
+  [-0.0178, +0.0095]; firm supertree clades cut 196 -> 175 / 158 -> 125; about 105 fewer clusters
+  and 75 fewer singletons per half; single-sequence names lumped 42 -> 46 of 238 / 31 -> 36 of 157.
+  The floor removes the local gap's bias toward singletons (width 0), so full mode lumps a little
+  more: names slightly worse (inside the intervals), supertree clearly better.
+- Everything together, ties merged: F1 -0.0049 [-0.0154, +0.0033] / -0.0055 [-0.0194, +0.0061]; firm
+  clades cut 171 / 131. Ties to the earlier configuration: -0.0049 / -0.0025, the same clades cut.
+- Adopted as the defaults (no serious regression). The command reproduces the measured variant.
 
 ### Default Thresholds of the Core Tools
 `gaphack` (both modes) and `gaphack-blast` take min-split and max-lump as whole mismatches at
@@ -304,12 +326,12 @@ covers all of this. The README section "Default thresholds" has the evidence. Fo
   the tie margin and unchecked on held-out data: min-split 5 with a larger fallback cut in
   gaphack-refine, min-split 7 in full mode. Three families were kept out of the sweep for
   such a check.
-- **Input order still matters a little in `gaphack`.** The distances are independent of it,
-  but `core.py` breaks ties between equally good merges by position, and lattice distances tie
-  often: three input orders gave 42, 44 and 41 clades split, with 4 or 5 of 20 inputs ending
-  in a different partition (SPOA: 64 to 78). gaphack-refine avoids this by ordering every
-  choice by sequence content (`content_ranks`); `gaphack` does not yet. Clustering the input
-  in content order would remove it.
+- **Input order no longer matters in `gaphack` (0.8.1).** `core.py` breaks ties between equally
+  good merges by position, and lattice distances tie often: three input orders gave 42, 44 and 41
+  clades split (SPOA: 64 to 78), and on the 97 sweep regions two shuffles changed the result on
+  43. Given the sequences, `GapOptimizedClustering.cluster(..., sequences=)` clusters the rows in
+  content order (`_cluster_by_content`), as gaphack-refine orders its choices (`content_ranks`);
+  after it, no shuffle changed any region. Library calls with only a matrix keep its order.
 - The kat/oly numbers in the previous section were measured at `min_split` 0.005. At 0.01 the
   shipped defaults score 0.896 against the header names on that fixture.
 
