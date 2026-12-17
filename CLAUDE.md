@@ -235,6 +235,21 @@ touch" (a real value: on whole-mismatch distances a measured gap of exactly 0 is
   Divergence between gaphack-refine and the other tools is acceptable; between gaphack, target
   mode and gaphack-blast, keep the conventions the same.
 
+### Ties Between Equal Gaps (Target Mode Fixed in 0.8.1, Full Mode Not Yet)
+The same gap reached by different arithmetic (percentile interpolation, differences of different
+distances) can differ by about 1e-16, and an exact comparison then decides a tie by rounding.
+Target mode's rule gives ties to the larger cluster; comparing exactly gave the smaller one often
+enough to matter (2.1% / 1.8% of harness pages at P95, 1.1% / 1.5% at P100). Since 0.8.1 gaps
+within `GAP_TIE_TOLERANCE` (1e-12) are equal in the choice (`widest_gap`), in `prominent_peaks`, and
+where a gap is tested against 0 (`gap_exists`, gaphack-blast's `barcode_gap_found`). Distances are
+mismatches over a length and percentiles interpolate in steps of 0.01-0.05 of a mismatch, so two
+different gaps differ by about 1e-5 or more. Measured 2026-12-16: per-name F1 level to slightly
+better (+0.0002 / +0.0004 at P95); on the changed pages the query cluster cuts a firm supertree clade
+about half as often. `gap_tie_tolerance=0` compares exactly. **Full mode** (`core.py`, `best_config`
+updated only on a strictly greater gap, so ties keep the earlier configuration) has the same
+exposure, and its result feeds gaphack-refine's scopes: fixing it changes refine results and
+needs its own measurement. Merge candidates there already bucket near ties (`tie_break_epsilon`).
+
 ### Default Thresholds of the Core Tools
 `gaphack` (both modes) and `gaphack-blast` take min-split and max-lump as whole mismatches at
 the median sequence length since 0.8.0: 6 and 12 on full ITS (0.7.x: fractions 0.005 and 0.02).
@@ -642,9 +657,8 @@ of those pages, worse on 40-46% (supertree agreement favours the chosen); taking
 leave mean per-name F1 level (-0.0031 [-0.0067, +0.0002] / +0.0002), so the widest gap stays the
 answer. A grouping beyond max-lump turns up on 25-31% of pages and beats the chosen one against
 names on about one in eight of them, so it is opt-in. The library reproduces the measured peaks
-on 5,699 of 5,700 pages; the other has two sizes with the same gap, and float rounding in distance
-units puts the smaller ahead, so ties-to-the-larger loses. That can happen in target mode's choice
-generally (gaps compared as floats); comparing gaps on the mismatch lattice would fix it. The case above shows its group of 41 only with `--alt-gaps-max-lump-mismatches` of 13+.
+on 5,699 of 5,700 pages; the other was a tie between equal gaps that rounding decided, which led
+to the tie tolerance below. The case above shows its group of 41 only with `--alt-gaps-max-lump-mismatches` of 13+.
 
 **Related**: `--nearest-cluster` shows the neighbouring group when the query is split; an `around`
 alternative shows the larger grouping when there is a gap around it. Single sequences: see "Single

@@ -29,24 +29,42 @@ def shown_gap(gap: Optional[float]) -> str:
     return "undefined" if gap is None else f"{gap:.4f}"
 
 
-def prominent_peaks(gaps: List[float], min_gap: float) -> List[int]:
+# Gaps closer than this are equal. Distances are mismatches over a length, and the percentiles of
+# a gap interpolate in steps of 0.01 to 0.05 of a mismatch, so two different gaps differ by about
+# 1e-5 or more (1 / length is 1.7e-3 at 600 bp); the same gap reached by different arithmetic
+# differs by about 1e-16. Without a tolerance, rounding could decide a tie the rule gives to the
+# larger cluster.
+GAP_TIE_TOLERANCE = 1e-12
+
+
+def widest_gap(gaps: List[float], tolerance: float = GAP_TIE_TOLERANCE) -> int:
+    """The position of the widest gap, ties (within ``tolerance``) to the last."""
+    best = 0
+    for i in range(1, len(gaps)):
+        if gaps[i] >= gaps[best] - tolerance:
+            best = i
+    return best
+
+
+def prominent_peaks(gaps: List[float], min_gap: float, tolerance: float = GAP_TIE_TOLERANCE) -> List[int]:
     """The positions in ``gaps`` (a gap per candidate, in growth order) of the peaks that make a
     grouping worth showing: a gap of at least ``min_gap``, at least that of the candidate before
     and more than that of the one after (on a plateau, its last), and rising at least ``min_gap``
     above the lowest gap between it and the nearest higher gap on either side (no higher gap on a
     side sets no limit there). As members of one group join, the gap rises until the last of them
-    joins; the sizes around the peak repeat the same boundary."""
+    joins; the sizes around the peak repeat the same boundary. Gaps within ``tolerance`` of each
+    other are equal."""
     n = len(gaps)
     found = []
     for i, g in enumerate(gaps):
         left = gaps[i - 1] if i > 0 else float('-inf')
         right = gaps[i + 1] if i + 1 < n else float('-inf')
-        if not (g >= min_gap and g >= left and g > right):
+        if not (g >= min_gap and g >= left - tolerance and g > right + tolerance):
             continue
         cols = []
         for step in (-1, 1):
             j, low = i + step, float('inf')
-            while 0 <= j < n and gaps[j] <= g:
+            while 0 <= j < n and gaps[j] <= g + tolerance:
                 low = min(low, gaps[j])
                 j += step
             if 0 <= j < n:
@@ -78,7 +96,8 @@ class TargetModeClustering:
                  presumed_width: Union[float, str, None] = "half",
                  count_identical_once: bool = True,
                  alternative_min_gap: Optional[float] = None,
-                 alternatives_max_lump: Optional[float] = None):
+                 alternatives_max_lump: Optional[float] = None,
+                 gap_tie_tolerance: float = GAP_TIE_TOLERANCE):
         """
         Initialize the target mode clustering algorithm.
         
@@ -104,6 +123,9 @@ class TargetModeClustering:
                 gaphack-blast uses.
             alternatives_max_lump: Look for alternatives up to this distance, beyond max_lump
                 (default: max_lump). The choice itself never goes beyond max_lump.
+            gap_tie_tolerance: Gaps closer than this are equal, so a tie goes to the larger
+                cluster as the rule says, not to rounding (default GAP_TIE_TOLERANCE; 0 compares
+                them exactly, as before 0.8.1).
         """
         self.min_split = min_split
         self.max_lump = max_lump
@@ -123,6 +145,9 @@ class TargetModeClustering:
             raise ValueError(f"alternatives_max_lump ({alternatives_max_lump!r}) must be at least max_lump ({max_lump:g})")
         self.alternative_min_gap = alternative_min_gap
         self.alternatives_max_lump = alternatives_max_lump
+        if not 0 <= gap_tie_tolerance < float("inf"):
+            raise ValueError(f"gap_tie_tolerance must be >= 0, got {gap_tie_tolerance!r}")
+        self.gap_tie_tolerance = gap_tie_tolerance
         if min_split > max_lump:
             # Easy to do by lowering max_lump alone: the default min_split is 0.01
             self.logger.warning(f"min_split ({min_split:g}) is above max_lump ({max_lump:g}): every "
@@ -317,7 +342,7 @@ class TargetModeClustering:
                     'remaining_count': len(remaining),
                     'merge_distance': float(closest_distance),
                     'gap_size': None if current_gap is None else float(current_gap),
-                    'gap_exists': current_gap is not None and current_gap > 0,
+                    'gap_exists': current_gap is not None and current_gap > GAP_TIE_TOLERANCE,
                     'merged_sequence': int(closest_seq),
                     'merge_reason': merge_reason
                 }
@@ -352,8 +377,9 @@ class TargetModeClustering:
         candidates = [k for k in range(last + 1)
                       if k == last or configs[k + 1]['merge_distance'] > self.min_split]
         # Among the candidates within max_lump the widest gap wins, ties to the larger cluster
-        chosen_k = max((k for k in candidates if k <= within_last),
-                       key=lambda k: (ranked_gap(configs[k]['gap_size']), k))
+        within = [k for k in candidates if k <= within_last]
+        chosen_k = within[widest_gap([ranked_gap(configs[k]['gap_size']) for k in within],
+                                     self.gap_tie_tolerance)]
         best_config = configs[chosen_k]
         members_of = lambda k: list(set(target_indices) | set(order[:configs[k]['merges']]))
         chosen = set(members_of(chosen_k))
@@ -381,7 +407,7 @@ class TargetModeClustering:
         if self.alternative_min_gap is not None:
             gaps = [ranked_gap(configs[k]['gap_size']) for k in candidates]
             alternatives = []
-            for i in prominent_peaks(gaps, self.alternative_min_gap):
+            for i in prominent_peaks(gaps, self.alternative_min_gap, self.gap_tie_tolerance):
                 k = candidates[i]
                 if k == chosen_k:
                     continue
@@ -490,7 +516,7 @@ class TargetModeClustering:
                 upper = max(metrics['intra_upper'], w) if sorted_intra else w
                 lower = metrics['inter_lower']
                 gap = lower - upper
-                result[f'p{p}'] = {'gap_exists': bool(gap > 0), 'gap_size': float(gap),
+                result[f'p{p}'] = {'gap_exists': bool(gap > GAP_TIE_TOLERANCE), 'gap_size': float(gap),
                                    'intra_upper': float(upper), 'inter_lower': float(lower)}
             return result
 
