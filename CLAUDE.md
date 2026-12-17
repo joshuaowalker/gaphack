@@ -147,7 +147,7 @@ candidate merges by smaller merge distance. Defaults to "auto" =
 0.750→0.867, label-pure), byte-identical partitions on every other labeled set.
 
 ### Single Sequences and Record Count (Presumed Width Since 0.8.1)
-Found 2026-12-15 on the BLAST-page case described under "gaphack-blast: Report Every Viable Gap"
+Found 2026-12-15 on the BLAST-page case described under "gaphack-blast: Alternative Groupings"
 (Future Work). A single sequence has no pairs inside, so its width is undefined, and each tool filled
 that hole with its own convention, which two identical records escaped: a result could change with
 whether a specimen appears as one record or two (target mode at P100 with the case's far group
@@ -614,48 +614,40 @@ that earlier notes described do not exist in `RefinementConfig`.
 - Maintains global clustering quality while processing incrementally
 - Would require additional logic for determining when full refinement is needed
 
-### gaphack-blast: Report Every Viable Gap (Pending, Not Decided)
-Proposed 2026-12-15 after a user-reported BLAST page; not implemented, and not yet decided whether
-to adopt. Report every grouping of the query with a viable barcode gap, not only the best one.
+### gaphack-blast: Alternative Groupings (`alt_gaps`, Since 0.8.1)
+Proposed 2026-12-15 after a user-reported BLAST page, built 2026-12-16. A single answer hides the
+alternative: on that page one specimen lies about 13 mismatches from a tight group of 41, with the
+next group about 37 away. Target mode keeps the widest gap (the specimen alone 2.05%, with the 41
+3.48%), so it lumps whenever max-lump admits the first of the 41 (0.7.x did; 0.8.0 splits only
+because 13 is past max-lump 12), while a phylogenetic placement puts the query as sister to the 41
+at four times the group's diameter. Distances alone do not decide it.
 
-**The case**: one specimen (the query, also present as an identical record) about 13 adjusted
-mismatches (about 2%) from a tight group of 41 records, which are at least 99.4% identical among
-themselves; the next group is about 37 mismatches away. Target mode keeps the configuration with
-the widest gap: query alone 2.05%, query plus the 41 3.48%. It lumps whenever max-lump admits the
-first of the 41:
-- 0.7.x lumped (homopolymers of every length normalized: 8 mismatches, inside max_lump 0.02).
-- 0.8.0 splits only because 13 mismatches is past max-lump 12. At max-lump 13 it lumps again.
-- Full mode (`gaphack`, local or global gap) lumps too once max-lump is raised; gaphack-refine
-  splits (its scopes reach only `close` = max-lump, so the far group is out of sight, and the
-  split pass sees an 11-mismatch gap between the parts).
-- A phylogenetic placement elsewhere puts the query as sister to the 41 at about four times the
-  group's own diameter. Distances alone do not decide this; a single answer hides the alternative.
+**What is listed** (`target_clustering.prominent_peaks`, `TargetModeClustering(alternative_min_gap,
+alternatives_max_lump)`, `info['alternatives']`; gaphack-blast's `AltGap`, JSON `alt_gaps`): the
+configurations along the growth path nest by construction, and each has a gap. An alternative is a
+peak of the gap among the candidates (no merge within min_split right after it): a gap of at least
+1 mismatch (the refine bar), at least the previous candidate's and more than the next one's (a
+plateau's last), rising at least 1 mismatch above the lowest gap between it and the nearest higher
+gap on either side; the chosen configuration is left out. Nearest the query first, each marked
+`inside` or `around` the query cluster. By default only within max-lump;
+`--alt-gaps-max-lump-mismatches N` (gaphack-blast, `gaphack --target`) grows past max-lump to N
+for alternatives only (`beyond_max_lump`), and the choice never goes past max-lump.
 
-**The idea**: target mode already computes the gap at every step of the query's growth, and the
-clusters along that path nest by construction. Report the viable ones as a list next to the query
-cluster: for each, its size, members, gap at P95 and P100, its largest distance to the query, and
-whether it lies past max-lump. The query cluster stays as it is (the JSON gains a field; the text
-output gains a section), so existing callers are unaffected. This is the query-centred counterpart
-of gaphack-refine's two-level output and of the hierarchical prototype in the fidelity harness
-(relaxed levels useful as annotation of substructure, not as the partition).
+**Measured** (2026-12-16, fidelity harness, outside this repository; 5,700 pages, P95): viable
+candidates alone (gap of 1 mismatch or more) give 3 or more on a quarter of pages, mostly the
+shoulders of one peak; peaks with prominence leave 0 to 2 almost everywhere. Alternatives within
+max-lump: none on 92% of pages, one on 7.6%, two on 0.7%, more on 2 pages. Where the nearest peak
+differs from the chosen one it is smaller (median 14 against 22) and better against names on 22-35%
+of those pages, worse on 40-46% (supertree agreement favours the chosen); taking it instead would
+leave mean per-name F1 level (-0.0031 [-0.0067, +0.0002] / +0.0002), so the widest gap stays the
+answer. A grouping beyond max-lump turns up on 25-31% of pages and beats the chosen one against
+names on about one in eight of them, so it is opt-in. The library reproduces the measured peaks
+on 5,699 of 5,700 pages; the other has two sizes with the same gap, and float rounding in distance
+units puts the smaller ahead, so ties-to-the-larger loses. That can happen in target mode's choice
+generally (gaps compared as floats); comparing gaps on the mismatch lattice would fix it. The case above shows its group of 41 only with `--alt-gaps-max-lump-mismatches` of 13+.
 
-**To settle before implementing**:
-1. **What is viable.** Not every positive gap: absorbing an edge member can give a brief small one.
-   Proposed: the peaks of the P95 gap along the growth path, each at least 1 mismatch (the bar
-   gaphack-refine's split pass and merge use).
-2. **How far to look.** At the default max-lump the lump in this case is not on the path at all.
-   Search somewhat beyond max-lump and flag candidates past it, rather than hide them.
-3. **Candidates only.** List only configurations the main answer could choose: those not followed
-   directly by a merge within min_split (see "Target Mode: Which Configurations Are Candidates",
-   fixed in 0.8.1).
-4. **Relation to `--nearest-cluster`**, which already shows the neighbouring group when the query
-   is split, but not the split when the query is lumped.
-
-**Measure before adopting**: on the target-mode pages of the fidelity harness (outside this
-repository), the number of viable candidates per page (one or two is useful, five or more is
-noise), and how often a listed candidate matches the named group when the query cluster misses it.
-
-The same investigation found that results depend on how many records a specimen has: see "Single
+**Related**: `--nearest-cluster` shows the neighbouring group when the query is split; an `around`
+alternative shows the larger grouping when there is a gap around it. Single sequences: see "Single
 Sequences and Record Count" under Technical Debt.
 
 ### Algorithm Research Opportunities

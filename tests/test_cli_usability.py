@@ -573,3 +573,31 @@ class TestPresumedWidthOption:
                 _mismatch_width(bad)
         assert _run(refine_main, "gaphack-refine", "-i", tmp_path, "-o", tmp_path / "out",
                     "--presumed-width-mismatches", "-1") == 2
+
+
+class TestAltGapsOption:
+    def test_blast(self, tmp_path):
+        out = tmp_path / "result.json"
+        assert _run(blast_main, "gaphack-blast", RUSSULA_50, "-q", "-o", out) == 0
+        result = json.loads(out.read_text())
+        assert isinstance(result["alt_gaps"], list)
+        assert result["diagnostics"]["alt_gaps_max_lump_mismatches"] is None
+        assert _run(blast_main, "gaphack-blast", RUSSULA_50, "-q", "--alt-gaps-max-lump-mismatches", "24",
+                    "-o", out) == 0
+        assert json.loads(out.read_text())["diagnostics"]["alt_gaps_max_lump_mismatches"] == 24
+        for bad in ("5", "-1"):
+            assert _run(blast_main, "gaphack-blast", RUSSULA_50, "-q", "--alt-gaps-max-lump-mismatches", bad,
+                        "-o", out) == 1
+
+    def test_gaphack_takes_it_in_target_mode_only(self, tmp_path):
+        assert _run(gaphack_main, "gaphack", RUSSULA_50, "--alt-gaps-max-lump-mismatches", "24",
+                    "-o", tmp_path / "full") == 1
+        target = tmp_path / "target.fasta"
+        record = next(SeqIO.parse(RUSSULA_50, "fasta"))
+        target.write_text(f">{record.id}\n{record.seq}\n")
+        metrics = tmp_path / "m.json"
+        assert _run(gaphack_main, "gaphack", RUSSULA_50, "--target", target, "--alt-gaps-max-lump-mismatches", "24",
+                    "--export-metrics", metrics, "-o", tmp_path / "target") == 0
+        assert isinstance(json.loads(metrics.read_text())["alternatives"], list)
+        assert _run(gaphack_main, "gaphack", RUSSULA_50, "--target", target, "--alt-gaps-max-lump-mismatches", "5",
+                    "-o", tmp_path / "bad") == 1

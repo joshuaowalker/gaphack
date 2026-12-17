@@ -238,6 +238,43 @@ overlap at that percentile. Percentiles interpolate linearly (numpy's default).
 This is a different measure from the summary `gap_size_percent`, which compares the
 members' and non-members' identities **to the query**.
 
+### Alternative Groupings (`alt_gaps`)
+
+`alt_gaps` lists the other groupings of the query that a barcode gap marks out, nearest the
+query first; on most pages it is empty. The query's cluster grows one hit at a time, closest
+first, and every size along the way is scored by its gap (all pairs within against all pairs
+across, at the target percentile). The query cluster is the size with the widest gap; an
+alternative is another peak of that gap:
+- its gap is at least one mismatch, and at least that of the size before and more than that of
+  the size after (a single group's members joining one by one raise the gap until the last
+  joins, so the sizes around a peak repeat the same boundary);
+- it rises at least one mismatch above the lowest gap between it and the nearest wider gap on
+  either side;
+- it leaves no hit within min-split outside (the rule the query cluster follows).
+
+The sizes nest, so an alternative lies inside the query cluster (a tighter grouping, often the
+query's own specimen) or around it (a wider one).
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `size` | int | Sequences in the grouping, the query included |
+| `relation` | string | `inside` or `around` the query cluster |
+| `beyond_max_lump` | bool | Found only by looking past max-lump (`--alt-gaps-max-lump-mismatches`) |
+| `gap_percent` | object | The gap in identity points at the target percentile (`p95` by default) and at `p100` |
+| `lowest_identity_to_query` | float or null | Normalized identity % of the member farthest from the query |
+| `member_indices` | array | 0-based input positions, sorted |
+
+By default alternatives are looked for within max-lump only. `--alt-gaps-max-lump-mismatches N`
+looks up to N mismatches (at least max-lump) and flags what it finds there; the query cluster
+itself never goes beyond max-lump. On 5,700 test pages (85 family-level ITS sets) at P95,
+`alt_gaps` within max-lump is empty on 92% of pages, holds one grouping on 7.6%, two on 0.7%,
+and more on 2 pages. Where the nearest grouping differs from the query cluster it is smaller (a
+median of 14 sequences against 22); against the names it is better on 22-35% of those pages and
+worse on 40-46%, so the widest gap stays the query cluster and the nearest is shown beside it. A
+grouping beyond max-lump turns up on 25-31% of pages; against the names it is better than the
+query cluster on about one in eight of those and worse on three in five, so it is looked for
+only on request.
+
 ## Understanding the Metrics
 
 ### Identity vs Distance
@@ -344,6 +381,7 @@ query, so that rule could throw away a query cluster that left nothing close out
 |-----------|---------|----------|--------|
 | `min_split_mismatches` | 6 on full ITS | `--min-split-mismatches` | Sequences up to this many mismatches from the cluster always join it |
 | `max_lump_mismatches` | 12 on full ITS | `--max-lump-mismatches` | Sequences more than this many mismatches away never join it |
+| `alt_gaps_max_lump_mismatches` | not set | `--alt-gaps-max-lump-mismatches` | Look for alternative groupings (`alt_gaps`) up to this many mismatches, beyond max-lump |
 | `presumed_width_mismatches` | half of min-split (3 on full ITS) | `--presumed-width-mismatches` | No query cluster is taken as narrower: one record and a few near-identical ones are treated alike. Identical sequences are always counted once |
 | `min_split`, `max_lump` | not set | `--min-split`, `--max-lump` | Deprecated: the same thresholds as fractions of the median length. If either is given both are fractions (the other at 0.01 or 0.02), and no count may be given |
 | `target_percentile` | 95 | `--target-percentile` | Linkage/gap percentile, as in `gaphack --target`; 100 is complete linkage, the default before 0.8.0 |

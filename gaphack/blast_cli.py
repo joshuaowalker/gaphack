@@ -146,6 +146,15 @@ Output fields:
              'full ITS; need not be whole). Identical sequences are always counted once'
     )
     parser.add_argument(
+        '--alt-gaps-max-lump-mismatches',
+        type=int,
+        default=None,
+        metavar='N',
+        help='Also look for other groupings of the query with a barcode gap (alt_gaps) up to N '
+             'mismatches, beyond --max-lump-mismatches; they are flagged as beyond max-lump. '
+             'Default: only within max-lump. The query cluster itself never goes beyond max-lump'
+    )
+    parser.add_argument(
         '--min-split',
         type=float,
         default=None,
@@ -291,6 +300,7 @@ Output fields:
             min_split_mismatches=args.min_split_mismatches,
             max_lump_mismatches=args.max_lump_mismatches,
             presumed_width_mismatches=args.presumed_width_mismatches,
+            alt_gaps_max_lump_mismatches=args.alt_gaps_max_lump_mismatches,
             target_percentile=args.target_percentile,
             show_progress=not args.quiet,
             find_nearest_cluster=args.nearest_cluster,

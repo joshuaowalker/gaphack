@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`gaphack-blast` lists other groupings of the query with a barcode gap (`alt_gaps`).** The
+  query cluster is the size of the growing cluster with the widest gap; a page can have another
+  peak, such as the query's own records inside a wider cluster, or (looking past max-lump) a
+  wider group around it. `alt_gaps` lists the other peaks of the gap, nearest the query first:
+  a gap of at least one mismatch, rising at least one mismatch above the dip that separates it
+  from a wider gap, and leaving no hit within min-split outside. Each gives its size, whether it
+  lies inside or around the query cluster, its gap at the target percentile and at P100, and
+  its members. The text output gains a section when there are any. On 5,700 test pages, 8%
+  have an alternative within max-lump (one on 7.6%, two on 0.7%, more on 2 pages).
+  `--alt-gaps-max-lump-mismatches N` also looks past max-lump, up to N mismatches, and flags
+  what it finds (25-31% of pages have such a grouping; against names it is usually worse than
+  the query cluster). The query cluster is unchanged. `gaphack --target` takes the same option,
+  logs the alternatives and exports them with `--export-metrics`; in the library,
+  `TargetModeClustering(alternative_min_gap=..., alternatives_max_lump=...)`.
+
 ### Changed
 - **A single sequence is treated like a few near-identical ones (presumed width).** A barcode gap
   compares a cluster's spread with its distance to the rest, and one sequence has no spread to
