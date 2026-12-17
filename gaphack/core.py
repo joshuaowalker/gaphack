@@ -25,9 +25,15 @@ UNDEFINED_GAP = {'gap_size': None, 'gap_exists': False, 'intra_upper': None, 'in
 # differs by about 1e-16. Without a tolerance, rounding decides ties.
 GAP_TIE_TOLERANCE = 1e-12
 
-# The rules of full mode before 0.8.1, for callers that keep them (gaphack-refine, until it is tuned
-# for the new ones): no presumed width, gaps compared exactly, ties to the earlier configuration
+# The rules of full mode before 0.8.1: no presumed width, gaps compared exactly, ties to the earlier
+# configuration. gaphack-refine keeps them with RefinementConfig.previous_algorithm()
 PREVIOUS_GAP_RULES = dict(presumed_width=None, gap_tie_tolerance=0.0, gap_ties="split")
+
+# gaphack-refine's rules for its scopes and split pass since 0.8.1: gaps compared within the
+# tolerance, ties still to the earlier configuration (ties to the merged one changed more and did no
+# better there), and no width floor in the gap (refine applies its own presumed width to placement,
+# the split pass and the merge of gapless clusters; a floor in the gap as well changed nothing)
+REFINE_GAP_RULES = dict(presumed_width=None, gap_tie_tolerance=GAP_TIE_TOLERANCE, gap_ties="split")
 
 
 def _merge_candidate_key(gap: float, merge_distance: float, epsilon: float) -> tuple:

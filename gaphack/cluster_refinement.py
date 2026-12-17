@@ -642,7 +642,7 @@ class RefinementConfig:
     PREVIOUS_ALGORITHM = dict(max_full_gaphack_size=300, search_method="blast", distance_method="spoa",
                               accept="all", split_pass=False, placement=False, fallback_cut=False,
                               fallback_merge=False, split_max_size=None, max_iterations=10,
-                              presumed_width=False)
+                              presumed_width=False, gap_tie_tolerance=False)
 
     @classmethod
     def previous_algorithm(cls, **settings) -> "RefinementConfig":
@@ -671,7 +671,8 @@ class RefinementConfig:
                  split_max_size: Optional[int] = 300,
                  fallback_merge: Optional[bool] = None,
                  num_threads: Optional[int] = None,
-                 presumed_width: bool = True):
+                 presumed_width: bool = True,
+                 gap_tie_tolerance: bool = True):
         """Initialize refinement configuration.
 
         Args:
@@ -714,6 +715,10 @@ class RefinementConfig:
                 cluster, the split pass tests a lone record like any other part, and the merge
                 of clusters without a gap floors their widths. Not applied with fractional
                 thresholds. False: the rules of 0.8.0.
+            gap_tie_tolerance: Scopes and the split pass take gaps within
+                core.GAP_TIE_TOLERANCE as equal, keeping the earlier configuration (default on,
+                since 0.8.1), so rounding does not decide a tie. Not applied with fractional
+                thresholds. False: gaps compared exactly, the rules of 0.8.0.
         """
         if fallback_merge and not fallback_cut:
             raise ValueError("fallback_merge needs fallback_cut")
@@ -723,6 +728,7 @@ class RefinementConfig:
             raise ValueError(f"num_threads must be 0 or more, got {num_threads}")
         self.num_threads = num_threads
         self.presumed_width = presumed_width
+        self.gap_tie_tolerance = gap_tie_tolerance
         if split_max_size is not None and split_max_size < 1:
             raise ValueError(f"split_max_size must be at least 1, got {split_max_size}")
         self.split_max_size = split_max_size
@@ -941,6 +947,8 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
 
     if thresholds is not None:
         min_split, max_lump = thresholds.scope_cutoffs(msa_provider.normalization_length)
+    # Fractional thresholds (RefinementConfig.previous_algorithm()) keep the rules of 0.8.0
+    gap_rules = thresholds.gap_rules if thresholds is not None else PREVIOUS_GAP_RULES
 
     # Build distance matrix from MSA
     distance_matrix = msa_provider.build_distance_matrix()
@@ -967,7 +975,7 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
         gap_method=gap_method,
         alpha=alpha,
         tie_break_epsilon=tie_break_epsilon,
-        **PREVIOUS_GAP_RULES,
+        **gap_rules,
         single_process=True
     )
 
@@ -994,7 +1002,7 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
                 min_split=fallback_cutoff, max_lump=fallback_cutoff,
                 target_percentile=target_percentile, show_progress=False, logger=quiet_logger,
                 gap_method='global', tie_break_epsilon=tie_break_epsilon, single_process=True,
-                **PREVIOUS_GAP_RULES
+                **gap_rules
             ).cluster(distance_matrix, normalization_length=msa_provider.normalization_length)
             used_fallback = True
             # A cut that keeps close species apart breaks a species wider than the cut, so
@@ -1967,7 +1975,8 @@ def refine_clusters(
         with_fallback = config.fallback_cut and gap_method == 'global'
         resolved = thresholds.for_length(length, with_fallback=with_fallback,
                                          with_merge=with_fallback and config.fallback_merge,
-                                         with_presumed_width=config.presumed_width)
+                                         with_presumed_width=config.presumed_width,
+                                         with_tie_tolerance=config.gap_tie_tolerance)
         if resolved.scaled_defaults:
             logger.warning(f"Median length {length} bp is outside the full-ITS range the default "
                            f"thresholds are set for, so they were scaled with length. Set the "
@@ -1977,7 +1986,8 @@ def refine_clusters(
                     f"close {resolved.close}, placement margin {resolved.placement_margin}, "
                     f"fallback cut {'off' if resolved.fallback_cut is None else resolved.fallback_cut}"
                     f"{', then merging without a gap' if resolved.fallback_merge else ''}, presumed width "
-                    f"{'off' if resolved.presumed_width is None else f'{resolved.presumed_width:g}'}")
+                    f"{'off' if resolved.presumed_width is None else f'{resolved.presumed_width:g}'}"
+                    f"{', gap ties within tolerance' if resolved.gap_tie_tolerance else ''}")
         min_split, max_lump = resolved.min_split_cutoff, resolved.max_lump_cutoff
         close_threshold = resolved.close_cutoff
         placement_margin, gap_cap = resolved.placement_margin_cutoff, resolved.gap_cap
@@ -2058,7 +2068,8 @@ def refine_clusters(
                     cluster_id_generator,
                     max_size=(config.split_max_size if config.split_max_size is not None
                               else config.max_full_gaphack_size),
-                    width_floor=width_floor)
+                    width_floor=width_floor,
+                    gap_rules=resolved.gap_rules if resolved is not None else None)
                 logger.info(f"Split pass: {final_stats['split_pass']}")
             if config.placement:
                 final_clusters, final_stats["singletons_placed"] = place_singletons(

@@ -111,11 +111,14 @@ def gap_checked_split(clusters: Dict[str, List[str]], source, min_split: float, 
                       target_percentile: int, tie_break_epsilon: Union[float, str],
                       cluster_id_generator, min_size: int = 3, max_size: int = 300,
                       min_gap_quanta: float = 1.0,
-                      width_floor: Optional[float] = None) -> Tuple[Dict[str, List[str]], Dict[str, int]]:
+                      width_floor: Optional[float] = None,
+                      gap_rules: Optional[dict] = None) -> Tuple[Dict[str, List[str]], Dict[str, int]]:
     """Split clusters whose parts have a P95 gap of at least ``min_gap_quanta`` distance quanta
     (1 / normalization length). Each cluster is considered alone, so order does not matter.
-    ``width_floor``: the presumed width (see consolidate_parts)."""
+    ``width_floor``: the presumed width (see consolidate_parts). ``gap_rules``: how gapHACk
+    compares gaps (``ResolvedThresholds.gap_rules``; None: the rules of 0.8.0, PREVIOUS_GAP_RULES)."""
     result = dict(clusters)
+    rules = PREVIOUS_GAP_RULES if gap_rules is None else gap_rules
     stats = {"tried": 0, "split": 0}
     min_gap = min_gap_quanta / source.length - 1e-9
     index = source.index
@@ -129,7 +132,7 @@ def gap_checked_split(clusters: Dict[str, List[str]], source, min_split: float, 
         found, singletons, _ = GapOptimizedClustering(
             min_split=min_split, max_lump=max_lump, target_percentile=target_percentile,
             show_progress=False, single_process=True, gap_method="local",
-            tie_break_epsilon=tie_break_epsilon, **PREVIOUS_GAP_RULES,
+            tie_break_epsilon=tie_break_epsilon, **rules,
         ).cluster(matrix, normalization_length=source.length)
         stats["tried"] += 1
         proposal = [[positions[j] for j in part] for part in found] + [[positions[j]] for j in singletons]

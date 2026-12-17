@@ -271,9 +271,10 @@ The cluster grows one sequence at a time, closest first, up to `--max-lump-misma
 
 A barcode gap compares a cluster's own spread with its distance to the rest, and a single sequence has no spread to measure. Before 0.8.1 a lone query in target mode had no gap at all, so it could not be chosen on its own, while the same query with a second, identical record could: whether a specimen was sequenced once or twice decided whether it lumped. gaphack-refine treated a lone sequence differently again (placed by distance alone).
 
-Since 0.8.1 no cluster is taken as narrower than a presumed width (`--presumed-width-mismatches`), and a single sequence is taken as exactly that wide, as if a second record of it lay that far away. One record, identical records and records closer than the width are then treated alike, and in target mode identical sequences are counted once. The defaults come from the data: on 85 family-level ITS sets, a named sequence's nearest relative of the same name is identical or one mismatch away for 80% of sequences, and within 3 mismatches for 90%. Half of min-split (3 mismatches) in target mode and `gaphack-blast`, and min-split less half a mismatch (3.5) in gaphack-refine, measured as follows (the query's species removed from a page, so that the query is its only record):
+Since 0.8.1 no cluster is taken as narrower than a presumed width (`--presumed-width-mismatches`), and a single sequence is taken as exactly that wide, as if a second record of it lay that far away. One record, identical records and records closer than the width are then treated alike, and in target mode identical sequences are counted once. The defaults come from the data: on 85 family-level ITS sets, a named sequence's nearest relative of the same name is identical or one mismatch away for 80% of sequences, and within 3 mismatches for 90%. Half of min-split (3 mismatches) in target mode and `gaphack-blast`, and min-split less half a mismatch in gaphack-refine (4.5 at its default min-split of 5; measured at 3.5, when its min-split was 4), measured as follows (the query's species removed from a page, so that the query is its only record):
 - **Target mode** (5,644 pages, P95): a lone query was lumped with another named species, where none was within min-split, on 5.9% and 3.2% of pages (two halves of the data) before, 3.5% and 1.1% now, as often as a query with a real second record (3.5% and 1.4%); one record and two disagree on 12 and 9 pages instead of 26 and 20; on ordinary pages the query cluster changes on 14 and 4 of about 2,800 per half.
-- **gaphack-refine**: names with a single sequence in a set are lumped into another name's cluster 20.7% and 19.8% of the time before, 16.2% and 14.4% now. It costs 0.0024 and 0.0013 in per-name F1 (about 1,240 more singletons per half of the data). A smaller width protects single sequences no better and costs more (0.0042 at 0 to 2 mismatches).
+- **gaphack-refine**: names with a single sequence in a set are lumped into another name's cluster 20.7% and 19.8% of the time before, 16.2% and 14.4% with the width (17.6% and 15.5% at the default min-split of 5 since 0.8.1). It costs 0.0024 and 0.0013 in per-name F1 (about 1,240 more singletons per half of the data). A smaller width protects single sequences no better and costs more (0.0042 at 0 to 2 mismatches).
+- **On three families kept out of all tuning** (scored once): this is where 0.8.1 costs agreement with names. In `gaphack-refine` some names of two to four sequences keep one member apart, and in target mode two of 120 queries changed for the worse. Per-name F1 counts names with two or more sequences, so it sees that cost and not the single sequences the width protects (lumped 22.7% of the time with 0.8.0, 18.7% with 0.8.1). See [Thresholds by Family](#thresholds-by-family).
 
 ### Iterative Refinement (`gaphack-refine`)
 
@@ -310,16 +311,16 @@ gaphack-refine sets its distance thresholds as whole numbers of mismatches, beca
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--min-split-mismatches` | 4 | Sequences this close merge before the gap search |
+| `--min-split-mismatches` | 5 | Sequences this close merge before the gap search (4 before 0.8.1) |
 | `--max-lump-mismatches` | 12 | Clusters farther apart are never merged |
 | `--close-mismatches` | `--max-lump-mismatches` | Clusters within this distance are found as neighbors |
 | `--placement-margin-mismatches` | 4 | How much closer a singleton must be to its nearest cluster than to the runner-up |
 | `--fallback-cut-mismatches` | 8 | Where a neighborhood shows no barcode gap, clusters up to this far apart merge |
-| `--presumed-width-mismatches` | min-split − ½ (3.5) | No cluster is taken as narrower, so a single sequence counts as a few near-identical ones (see [Single Sequences](#single-sequences)); need not be whole |
+| `--presumed-width-mismatches` | min-split − ½ (4.5) | No cluster is taken as narrower, so a single sequence counts as a few near-identical ones (see [Single Sequences](#single-sequences)); need not be whole |
 
 These defaults are for full ITS (median lengths of 500 to 699 bp). At other median lengths they scale with length and a warning asks you to set counts for that locus. Counts you give are used as they are. `--set-aside-partials` applies the max-lump threshold as a proportion, because a partial's distances are measured over its own overlap.
 
-These options replace `--min-split` and `--max-lump` in gaphack-refine. `--close-threshold` still works but is deprecated: it is rounded to mismatches at the median length and is never below `--max-lump-mismatches`. `gaphack` and `gaphack-blast` set their two thresholds the same way, with a default min-split of 6 (see [Default thresholds](#default-thresholds)). gaphack-refine's default is lower, 4, because it was tuned together with its later stages, such as the cut at 8 mismatches described below, which the other tools do not have.
+These options replace `--min-split` and `--max-lump` in gaphack-refine. `--close-threshold` still works but is deprecated: it is rounded to mismatches at the median length and is never below `--max-lump-mismatches`. `gaphack` and `gaphack-blast` set their two thresholds the same way, with a default min-split of 6 (see [Default thresholds](#default-thresholds)). gaphack-refine's default is lower, 5, because it was tuned together with its later stages, such as the cut at 8 mismatches described below, which the other tools do not have. It was 4 until 0.8.1, which changed how single sequences and equal gaps are treated (see [Thresholds by Family](#thresholds-by-family)).
 
 ##### Neighborhoods Without a Barcode Gap
 
@@ -732,9 +733,9 @@ The `RefinementConfig` and `refine_clusters` defaults of the library are those o
 | `--distance` | affine | affine | affine | affine |
 | `--hp-normalize-min-length` | 6 | 6 | 6 | 6 |
 | `--organism` | off | off | off | off |
-| `--min-split-mismatches` | 6 | 6 | | 4 |
+| `--min-split-mismatches` | 6 | 6 | | 5 |
 | `--max-lump-mismatches` | 12 | 12 | | 12 |
-| `--presumed-width-mismatches` | 3 (target mode, local gap) | 3 | | 3.5 |
+| `--presumed-width-mismatches` | 3 (target mode, local gap) | 3 | | 4.5 |
 | `--target-percentile` | 95 | 95 | | 95 |
 | `--gap-method` | local | | | global |
 | `-t`, `--threads` | every core | one process, by design | every core | every core |
@@ -929,7 +930,7 @@ Between `min_split` and `max_lump` (default: 12 mismatches, about 2%):
 | `--max-lump-mismatches` | 12 | Clusters more than this many mismatches apart are never merged |
 | `--presumed-width-mismatches` | half of min-split (3) | Target mode and the local gap: no cluster is taken as narrower (see [Single Sequences](#single-sequences)); need not be whole |
 
-These defaults are for full ITS (median lengths of 500 to 699 bp). At other median lengths they scale with the length, and a warning asks you to set counts for that locus. Counts you give are used as they are. gaphack-refine sets its thresholds the same way; its min-split is 4 (see [Thresholds in Mismatches](#thresholds-in-mismatches)).
+These defaults are for full ITS (median lengths of 500 to 699 bp). At other median lengths they scale with the length, and a warning asks you to set counts for that locus. Counts you give are used as they are. gaphack-refine sets its thresholds the same way; its min-split is 5 (see [Thresholds in Mismatches](#thresholds-in-mismatches)).
 
 Releases before 0.8.0 took fractions of the median length instead (`--min-split 0.005 --max-lump 0.02`). A distance is a number of mismatches divided by that length, so a fraction means different counts at nearby lengths: 0.01 is 5 mismatches at a median of 582 bp and 6 at 600. Full mode also merged strictly below the fraction and target mode at or below it, so the same number meant one mismatch less in one than in the other. From counts, both merge pairs of up to that many mismatches. `--min-split` and `--max-lump` still work and are deprecated: if either is given both thresholds are fractions, the other at 0.01 or 0.02, and the run says how many mismatches they come to.
 
@@ -1025,8 +1026,24 @@ Would thresholds chosen for each family do better than one default for all? This
 - **The reference tree and the names are both heuristics.** In every family some names cannot be recovered from the tree by any threshold: of the names with three or more sequences, a well-supported clade sets apart a median of 73% (43% to 86% across the larger sets).
 - **The reference puts some near-identical sequences in different components**: 0.7% of the sequences have one across the border between halves. Every comparison was repeated without them, with the same result.
 - **Full mode's test has few names per group.** It could not have seen a gain smaller than about 0.006.
-- **Two settings came out slightly ahead of the defaults and were not adopted:** a min-split of 5 with a larger fallback cut in `gaphack-refine`, and a min-split of 7 in full mode. Both are inside the tie margin and neither has been checked on the families kept out.
+- **Two settings came out slightly ahead of the defaults and were not adopted:** a min-split of 5 with a larger fallback cut in `gaphack-refine`, and a min-split of 7 in full mode. Both are inside the tie margin and neither has been checked on the families kept out. (0.8.1 adopted a min-split of 5 in `gaphack-refine`; see below.)
 - The scripts and the reference data are not part of this repository.
+
+**`gaphack-refine` in 0.8.1.** 0.8.1 changed how single sequences (a presumed width) and equal gaps (a tolerance for rounding) are treated, so the 20 settings were run again on all 170 halves. The same test still picks the old default, but only through the tie margin: the new rules cost agreement with names at a min-split of 2 to 4 and not from 5 up, and 5 now beats 4 on both halves when the two are compared directly (per-name F1 +0.0030 and +0.0034, and 61 to 83 fewer well-supported clades cut per half, every interval clear of zero). 0.8.1 makes 5 the default, with the fallback cut at 8 and max-lump at 12. Against 0.8.0's command, per-name F1 is +0.0014 and +0.0023 (the second clear of zero), and the clades cut fall from 1,048 to 1,024 and from 1,087 to 1,045.
+
+**The three families kept out, scored once (0.8.1 against 0.8.0, every tool at its defaults).** Psathyrellaceae (5,652 sequences), Hydnaceae (3,129) and Xylariaceae (1,350), by rules written down before the runs: a change passes unless it is worse beyond its interval. Everything passes, but in `gaphack-refine` the names lean the other way from the development data:
+
+| | Per-name F1, 0.8.0 → 0.8.1 | Change (95% interval) | Well-supported clades cut |
+|---|---|---|---|
+| `gaphack-refine` (6 halves, 392 names) | 0.908 → 0.902 | -0.0065 (-0.0147 to +0.0002) | 117 → 106 of 2,940 |
+| `gaphack-refine`, min-split 4 → 5 under 0.8.1 | 0.904 → 0.902 | -0.0021 (-0.0082 to +0.0034) | 113 → 106 |
+| Full mode (5 groups, 40 names) | 0.918 → 0.920 | +0.0019 (-0.0231 to +0.0259) | 14 → 13 of 267 |
+| Target mode, percentile 95 (240 pages) | 0.926 → 0.923 | -0.0032 (-0.0094 to +0.0013) | 23.3% of pages both |
+| Target mode, percentile 100 | 0.926 → 0.926 | -0.0005 (-0.0047 to +0.0035) | 11.3% of pages both |
+
+- **The cost to names comes from the presumed width** (see [Single Sequences](#single-sequences)). In `gaphack-refine` it is mostly names of two to four sequences with one member left on its own; in target mode, two queries out of 120, one of which grew from 6 to 60 sequences.
+- **Ties between equal gaps changed 7 page runs in target mode**, each to the larger cluster as intended, and none for the worse.
+- These three families are no longer held out.
 
 #### Known Limitation: Low-Coverage "Bridge" Sequences
 

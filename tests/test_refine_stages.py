@@ -469,11 +469,11 @@ class TestMismatchThresholds:
     @pytest.mark.parametrize("length", [500, 582, 600, 609, 617, 619, 699])
     def test_full_its_defaults_do_not_depend_on_length(self, length):
         t = MismatchThresholds().for_length(length)
-        assert (t.min_split, t.max_lump, t.close, t.placement_margin) == (4, 12, 12, 4)
+        assert (t.min_split, t.max_lump, t.close, t.placement_margin) == (5, 12, 12, 4)
         assert not t.scaled_defaults
 
-    @pytest.mark.parametrize("length, expected", [(250, (2, 5, 2)), (499, (3, 10, 3)), (700, (5, 14, 5)),
-                                                  (1200, (8, 24, 8)), (16, (0, 0, 0))])
+    @pytest.mark.parametrize("length, expected", [(250, (2, 5, 2)), (499, (4, 10, 3)), (700, (6, 14, 5)),
+                                                  (1200, (10, 24, 8)), (16, (0, 0, 0))])
     def test_defaults_scale_outside_full_its(self, length, expected):
         t = MismatchThresholds().for_length(length)
         assert (t.min_split, t.max_lump, t.placement_margin) == expected
@@ -490,7 +490,7 @@ class TestMismatchThresholds:
         t = MismatchThresholds().for_length(length)
         assert 12 / length <= t.max_lump_cutoff < 13 / length
         assert 12 / length <= t.close_cutoff < 13 / length
-        assert 4 / length < t.min_split_cutoff < 5 / length
+        assert 5 / length < t.min_split_cutoff < 6 / length
         assert t.gap_cap == 12 / length
         assert t.near_radius == 16 / length
 
@@ -504,7 +504,7 @@ class TestMismatchThresholds:
     def test_scope_cutoffs_use_the_scope_length(self):
         t = MismatchThresholds().for_length(600)
         low, high = t.scope_cutoffs(550)
-        assert 4 / 550 < low < 5 / 550 and 12 / 550 <= high < 13 / 550
+        assert 5 / 550 < low < 6 / 550 and 12 / 550 <= high < 13 / 550
 
     @pytest.mark.parametrize("settings, message", [
         ({"min_split": 12, "max_lump": 12}, "must be below"),
@@ -808,16 +808,16 @@ class TestPresumedWidth:
 
     def test_default_is_min_split_less_half_a_mismatch(self):
         from gaphack.refine_thresholds import ThresholdError
-        assert MismatchThresholds().for_length(600).presumed_width == 3.5
-        assert MismatchThresholds().for_length(1200).presumed_width == 7.5        # min-split scales to 8
+        assert MismatchThresholds().for_length(600).presumed_width == 4.5
+        assert MismatchThresholds().for_length(1200).presumed_width == 9.5        # min-split scales to 10
         assert MismatchThresholds(min_split=6).for_length(600).presumed_width == 5.5
         assert MismatchThresholds(presumed_width=2).for_length(1200).presumed_width == 2.0   # as given
         assert MismatchThresholds().for_length(16).presumed_width == 0.0          # min-split 0
         assert MismatchThresholds().for_length(600, with_presumed_width=False).presumed_width is None
         t = MismatchThresholds().for_length(500)
-        assert t.presumed_width_cutoff == pytest.approx(3.5 / 500)
-        assert t.scope_presumed_width(250) == pytest.approx(3.5 / 250)
-        assert t.as_dict()["presumed_width_mismatches"] == 3.5
+        assert t.presumed_width_cutoff == pytest.approx(4.5 / 500)
+        assert t.scope_presumed_width(250) == pytest.approx(4.5 / 250)
+        assert t.as_dict()["presumed_width_mismatches"] == 4.5
         for bad in (-1, float("nan"), float("inf"), True, "3"):
             with pytest.raises(ThresholdError):
                 MismatchThresholds(presumed_width=bad)
@@ -875,6 +875,82 @@ class TestPresumedWidth:
         assert rows["s"]["gap"] == pytest.approx(6 - 3.5)
         rows = {r["cluster"]: r for r in describe_clusters(clusters, source, 95)}
         assert rows["s"]["width"] == 0.0
+
+
+class TestGapTiesInRefinement:
+    """Since 0.8.1 scopes and the split pass take gaps within GAP_TIE_TOLERANCE as equal and keep the
+    earlier configuration (core.REFINE_GAP_RULES); previous_algorithm() and fractional thresholds
+    compare exactly (core.PREVIOUS_GAP_RULES)."""
+
+    def test_the_thresholds_carry_the_rules(self):
+        from gaphack.core import GAP_TIE_TOLERANCE, PREVIOUS_GAP_RULES, REFINE_GAP_RULES
+        assert REFINE_GAP_RULES == dict(presumed_width=None, gap_tie_tolerance=GAP_TIE_TOLERANCE, gap_ties="split")
+        t = MismatchThresholds().for_length(600)
+        assert t.gap_tie_tolerance is True and t.gap_rules == REFINE_GAP_RULES
+        assert t.as_dict()["gap_tie_tolerance"] is True
+        old = MismatchThresholds().for_length(600, with_tie_tolerance=False)
+        assert old.gap_rules == PREVIOUS_GAP_RULES and old.as_dict()["gap_tie_tolerance"] is False
+        t.gap_rules["gap_ties"] = "merged"            # a copy: the module's rules stay as they are
+        assert REFINE_GAP_RULES["gap_ties"] == "split"
+
+    def test_configuration(self):
+        from gaphack.cluster_refinement import RefinementConfig
+        assert RefinementConfig().gap_tie_tolerance is True
+        assert RefinementConfig.previous_algorithm().gap_tie_tolerance is False
+
+    def _scope(self, monkeypatch, thresholds):
+        """The keyword arguments every HistogramGapClustering of one scope was made with."""
+        from gaphack import cluster_refinement
+        made = []
+        real = cluster_refinement.HistogramGapClustering
+
+        def recording(*args, **kwargs):
+            made.append(kwargs)
+            return real(*args, **kwargs)
+        monkeypatch.setattr(cluster_refinement, "HistogramGapClustering", recording)
+        rng = random.Random(3)
+        base = "".join(rng.choice("ACGT") for _ in range(500))
+        seqs = []
+        for i in range(8):
+            s = list(base)
+            for pos in rng.sample(range(500), 2 if i < 4 else 30):
+                s[pos] = "T" if s[pos] != "T" else "G"
+            seqs.append("".join(s))
+        headers = [f"s{i}" for i in range(8)]
+        cluster_refinement.apply_full_gaphack_to_scope_with_metadata(
+            seqs, headers, 0.01, 0.02, thresholds=thresholds, quiet=True)
+        return made
+
+    def test_scopes_use_them(self, monkeypatch):
+        from gaphack.core import PREVIOUS_GAP_RULES, REFINE_GAP_RULES
+        made = self._scope(monkeypatch, MismatchThresholds().for_length(500))
+        assert made and all(m["gap_tie_tolerance"] == REFINE_GAP_RULES["gap_tie_tolerance"] for m in made)
+        made = self._scope(monkeypatch, MismatchThresholds().for_length(500, with_tie_tolerance=False))
+        assert made and all(m["gap_tie_tolerance"] == PREVIOUS_GAP_RULES["gap_tie_tolerance"] for m in made)
+        made = self._scope(monkeypatch, None)       # fractions: the rules of 0.8.0
+        assert made and all(m["gap_tie_tolerance"] == 0.0 for m in made)
+
+    def test_the_split_pass_uses_them(self, monkeypatch):
+        from gaphack import refine_final
+        from gaphack.core import REFINE_GAP_RULES
+        made = []
+        real = refine_final.GapOptimizedClustering
+
+        def recording(*args, **kwargs):
+            made.append(kwargs)
+            return real(*args, **kwargs)
+        monkeypatch.setattr(refine_final, "GapOptimizedClustering", recording)
+        L = 500
+        positions = [0, 1, 2, 30, 31, 32]
+        matrix = np.array([[abs(a - b) / L for b in positions] for a in positions])
+        headers = [f"h{i}" for i in range(6)]
+        source = MatrixSource(matrix, headers)
+        from gaphack.refinement_types import ClusterIDGenerator
+        for rules, expected in ((None, 0.0), (REFINE_GAP_RULES, REFINE_GAP_RULES["gap_tie_tolerance"])):
+            made.clear()
+            refine_final.gap_checked_split({"c": headers}, source, 4.5 / L, 12.5 / L, 95, "auto",
+                                           ClusterIDGenerator(), gap_rules=rules)
+            assert made and made[0]["gap_tie_tolerance"] == expected
 
 
 class TestPartials:
