@@ -710,14 +710,14 @@ class RefinementConfig:
                 searches (default: every core). 0 aligns in this process and searches on one
                 thread. Results do not depend on it.
             presumed_width: Take no cluster as narrower than the thresholds' presumed width
-                (default on, since 0.8.1; its value is MismatchThresholds.presumed_width): a
+                (default on, since 0.9.0; its value is MismatchThresholds.presumed_width): a
                 singleton is placed only if no barcode gap separates it from its nearest
                 cluster, the split pass tests a lone record like any other part, and the merge
                 of clusters without a gap floors their widths. Not applied with fractional
                 thresholds. False: the rules of 0.8.0.
             gap_tie_tolerance: Scopes and the split pass take gaps within
                 core.GAP_TIE_TOLERANCE as equal, keeping the earlier configuration (default on,
-                since 0.8.1), so rounding does not decide a tie. Not applied with fractional
+                since 0.9.0), so rounding does not decide a tie. Not applied with fractional
                 thresholds. False: gaps compared exactly, the rules of 0.8.0.
         """
         if fallback_merge and not fallback_cut:

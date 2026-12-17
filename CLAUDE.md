@@ -146,7 +146,7 @@ candidate merges by smaller merge distance. Defaults to "auto" =
 (per scope in refinement) — validated 2026-08-21: fixes kat/oly (ARI
 0.750→0.867, label-pure), byte-identical partitions on every other labeled set.
 
-### Single Sequences and Record Count (Presumed Width Since 0.8.1)
+### Single Sequences and Record Count (Presumed Width Since 0.9.0)
 Found 2026-12-15 on the BLAST-page case described under "gaphack-blast: Alternative Groupings"
 (Future Work). A single sequence has no pairs inside, so its width is undefined, and each tool filled
 that hole with its own convention, which two identical records escaped: a result could change with
@@ -168,7 +168,7 @@ P95 linkage and gap (that changed 5-7% of pages, more than the width convention 
   `gaphack --target` writes the target cluster as `cluster_001` even when it is the seed alone
   (`cli.py`; before, a lone seed went into the unclustered file with the rest).
 - **gaphack-refine** (`MismatchThresholds.presumed_width`, default min-split less half a mismatch,
-  4.5 at the default min-split of 5 since 0.8.1, measured at 3.5 below; `RefinementConfig(presumed_width=False)`
+  4.5 at the default min-split of 5 since 0.9.0, measured at 3.5 below; `RefinementConfig(presumed_width=False)`
   and `previous_algorithm()` turn it off): singleton
   placement also needs no barcode gap of a mismatch (`MERGE_MIN_GAP`) between the singleton and its
   nearest cluster, the split pass tests lone records like any other part (`consolidate_parts` with a
@@ -184,19 +184,19 @@ P95 linkage and gap (that changed 5-7% of pages, more than the width convention 
   the same protection, -0.0042). The library reproduces the experiment exactly: refine partitions
   identical on all 170 halves; target mode identical on every page once the experiment's fixed 3
   mismatches is replaced by the library's half of min-split, which scales below 500 bp.
-- **Full mode (0.8.1)**: the local gap floors widths at half of min-split
+- **Full mode (0.9.0)**: the local gap floors widths at half of min-split
   (`GapOptimizedClustering(presumed_width="half")`, `LocalGapCalculator(width_floor=)`, also in the
   worker processes); a singleton used to be 0 wide there, which favoured singletons. The global gap
   pools the distances within all clusters and has no per-cluster width, so it has no floor.
   Identical sequences count once when the sequences are given. gaphack-refine keeps no width floor
   inside its gaps (`REFINE_GAP_RULES`): its presumed width works in placement, the split pass and
   the merge, and a floor in the gap as well changed nothing.
-- **Held-out check (2026-12-17)**: the width is where the 0.8.1 rules cost names; see "Held-out
-  Check of 0.8.1" below.
+- **Held-out check (2026-12-17)**: the width is where the 0.9.0 rules cost names; see "Held-out
+  Check of 0.9.0" below.
 - **Still open**: near-identical records that are not identical strings still add weight to the
   percentiles (the floor covers their width, not their weight).
 
-### Target Mode: Which Configurations Are Candidates (Fixed in 0.8.1)
+### Target Mode: Which Configurations Are Candidates (Fixed in 0.9.0)
 Sequences within min_split always belong together, so target mode must not choose a configuration
 that leaves one outside. Growth always takes the closest remaining sequence (by the percentile
 linkage), so the merge after a configuration is its nearest outsider: a configuration is a candidate
@@ -210,11 +210,11 @@ with its far group removed (max-lump 20: P95 lumped 43 with no gap, P100 split 2
 directly on random matrices. On the 5,700 harness pages at the default thresholds the fix changes
 4 of 11,400 runs (P95 and P100), names level: rare at max-lump 12.
 
-### Undefined Gaps (Reported as None Since 0.8.1)
+### Undefined Gaps (Reported as None Since 0.9.0)
 A gap needs pairs on both sides. The query alone has none within; a configuration that takes in every
 sequence has none between. Target mode used to give both a gap of 0, which reads as "the clusters
 touch" (a real value: on whole-mismatch distances a measured gap of exactly 0 is common).
-- **Since 0.8.1 target mode reports `None`** (`target_clustering.UNDEFINED_GAP`, in `gap_history`,
+- **Since 0.9.0 target mode reports `None`** (`target_clustering.UNDEFINED_GAP`, in `gap_history`,
   `best_config` and its `gap_metrics`). gaphack-blast's own gaps (`gap_size_percent`, the
   nearest-cluster gaps) take the lowest identity within the query cluster as at most 100% less the
   presumed width, a query alone exactly that (`_identity_ceiling`); before, a query alone used its
@@ -235,7 +235,7 @@ touch" (a real value: on whole-mismatch distances a measured gap of exactly 0 is
   against 0.21). Kept as it is; what changed is that such a page reports no gap.
 - **Full mode** (`GapOptimizedClustering`, `HistogramGapClustering`) reports `None` for one cluster
   (no pairs between) and, with the global gap, for all singletons (no pairs within); the local gap
-  gives a single sequence a width (the presumed width since 0.8.1, 0 before), so its all-singletons
+  gives a single sequence a width (the presumed width since 0.9.0, 0 before), so its all-singletons
   gap is a number (`_gap_is_undefined`). The conversion is at the output only (`gap_history`,
   `json_safe_config`): inside, the 0.0 of `GapCalculator`'s empty metrics and of
   `len(clusters) <= 1` in the local gap still competes, so the conversion changed no merge or
@@ -246,18 +246,18 @@ touch" (a real value: on whole-mismatch distances a measured gap of exactly 0 is
   Divergence between gaphack-refine and the other tools is acceptable; between gaphack, target
   mode and gaphack-blast, keep the conventions the same.
 
-### Ties Between Equal Gaps (Fixed in 0.8.1)
+### Ties Between Equal Gaps (Fixed in 0.9.0)
 The same gap reached by different arithmetic (percentile interpolation, differences of different
 distances) can differ by about 1e-16, and an exact comparison then decides a tie by rounding.
 Target mode's rule gives ties to the larger cluster; comparing exactly gave the smaller one often
-enough to matter (2.1% / 1.8% of harness pages at P95, 1.1% / 1.5% at P100). Since 0.8.1 gaps
+enough to matter (2.1% / 1.8% of harness pages at P95, 1.1% / 1.5% at P100). Since 0.9.0 gaps
 within `GAP_TIE_TOLERANCE` (1e-12) are equal in the choice (`widest_gap`), in `prominent_peaks`, and
 where a gap is tested against 0 (`gap_exists`, gaphack-blast's `barcode_gap_found`). Distances are
 mismatches over a length and percentiles interpolate in steps of 0.01-0.05 of a mismatch, so two
 different gaps differ by about 1e-5 or more. Measured 2026-12-16: per-name F1 level to slightly
 better (+0.0002 / +0.0004 at P95); on the changed pages the query cluster cuts a firm supertree clade
 about half as often. `gap_tie_tolerance=0` compares exactly. **Full mode** (`core.py`) compares
-configuration gaps the same way since 0.8.1 (`_better_gap`), ties to the later, more merged
+configuration gaps the same way since 0.9.0 (`_better_gap`), ties to the later, more merged
 configuration (`gap_ties="merged"`, like target mode's larger cluster; "split" keeps the earlier, as
 before). Merge candidates there already bucket near ties (`tie_break_epsilon`); what remains is
 decided in content order (see "Input order" below). **gaphack-refine** (scopes, fallback cut, split
@@ -268,10 +268,10 @@ sweep halves at 4 / 8 / 12: ties to the merged configuration F1 -0.0008 / +0.000
 -16, about 400 fewer singletons per half; ties to the earlier one +0.0003 / +0.0001, firm +22 / +5,
 singletons unchanged. `cut_at` (min_split = max_lump, no gap phase) keeps `PREVIOUS_GAP_RULES`.
 
-### Full Mode Under the Rules of 0.8.1 (Measured 2026-12-16)
+### Full Mode Under the Rules of 0.9.0 (Measured 2026-12-16)
 The maintainer's process: make full mode consistent with target mode's fixes unless a serious regression
 shows, then tune gaphack-refine for them. On the family sweep's 97 full-mode regions (up to 300
-sequences, local gap, the command's defaults; halves A / B), against the rules before 0.8.1:
+sequences, local gap, the command's defaults; halves A / B), against the rules before 0.9.0:
 - Tie tolerance alone: no change with ties to the earlier configuration, 1 cluster with ties to the
   merged one. Content order alone: names +0.0012 / +0.0005. Before it, two shuffled input orders
   changed the result on 23 of 54 and 20 of 43 regions; with it, none.
@@ -284,7 +284,7 @@ sequences, local gap, the command's defaults; halves A / B), against the rules b
   clades cut 171 / 131. Ties to the earlier configuration: -0.0049 / -0.0025, the same clades cut.
 - Adopted as the defaults (no serious regression). The command reproduces the measured variant.
 
-### gaphack-refine Under the Rules of 0.8.1 (Measured 2026-12-16)
+### gaphack-refine Under the Rules of 0.9.0 (Measured 2026-12-16)
 The family sweep's 20 settings re-run on all 170 halves with the presumed width and the tie rule
 (choose on A, score on B, the sweep's protocol). The protocol still picks 4 / 8 / 12, but only
 through its 0.005 tie margin: the new rules lower names at min-split 2 to 4 (pooled A, m4_c8 0.9191
@@ -294,14 +294,14 @@ the rules of 0.8.0 +0.0016, interval including 0, / +0.0020). Fallback cuts 10 a
 are level with 8 on names. Adopted: **default min-split 5** (`DEFAULT_MIN_SPLIT`), cut 8, max-lump 12.
 The command against 0.8.0's: names +0.0014 / +0.0023 [+0.0004, +0.0044], firm clades cut 1048 ->
 1024 / 1087 -> 1045. Single-sequence names lumped (grid points, counts as given): 20.7% / 19.8% at
-4 / 8 / 12 under the rules of 0.8.0, 17.6% / 15.5% at 5 / 8 / 12 under 0.8.1 (16.2% / 14.4% at 4). The command reproduces the measured point on all 136 halves whose defaults do not
+4 / 8 / 12 under the rules of 0.8.0, 17.6% / 15.5% at 5 / 8 / 12 under 0.9.0 (16.2% / 14.4% at 4). The command reproduces the measured point on all 136 halves whose defaults do not
 scale. Per order or per set still gains nothing reliable on names.
 
-### Held-out Check of 0.8.1 (Psathyrellaceae, Hydnaceae, Xylariaceae; Scored Once 2026-12-17)
-The three families the sweep kept out, scored once with every 0.8.1 change against 0.8.0, by a
+### Held-out Check of 0.9.0 (Psathyrellaceae, Hydnaceae, Xylariaceae; Scored Once 2026-12-17)
+The three families the sweep kept out, scored once with every 0.9.0 change against 0.8.0, by a
 protocol written before the runs (passes = nothing worse beyond its interval). All three tools
 pass; development sets since, and no unscored region is left.
-- gaphack-refine, 6 halves, 392 names: 0.8.1 against 0.8.0 names -0.0065 [-0.0147, +0.0002], firm
+- gaphack-refine, 6 halves, 392 names: 0.9.0 against 0.8.0 names -0.0065 [-0.0147, +0.0002], firm
   clades -11 [-28, +6]; against min-split 4 under the same rules -0.0021 / -7 (inside intervals);
   pieces level -0.0006. The names lost are mostly names of 2-4 sequences with one member left alone
   by the presumed width, which per-name F1 sees while it does not see the single-sequence names it
@@ -337,9 +337,9 @@ covers all of this. The README section "Default thresholds" has the evidence. Fo
   `min_split`, target mode at or below it, and a fraction lands on different counts at nearby
   lengths. That is why every command now takes counts. 0.01 and a count of 6 gave the same
   results on the test data (differences inside their intervals).
-- **gaphack-refine's min-split is 5 mismatches (4 before 0.8.1)**, below the core tools' 6: it
+- **gaphack-refine's min-split is 5 mismatches (4 before 0.9.0)**, below the core tools' 6: it
   was tuned with its fallback cut at 8 and the merge of gapless clusters, which the core tools do
-  not have. See "gaphack-refine Under the Rules of 0.8.1" above for the move from 4.
+  not have. See "gaphack-refine Under the Rules of 0.9.0" above for the move from 4.
 - **Pairwise distances are the default of every tool since 2026-11-29** (`--distance affine`;
   `--distance spoa` for the earlier way). The thresholds above were chosen with SPOA distances
   and kept: with the real command at 6 / 12 mismatches, the 17 groups split 42 clades with
@@ -364,10 +364,10 @@ covers all of this. The README section "Default thresholds" has the evidence. Fo
   indexed by taxon. Full mode responds most to min-split (0.865 at 2, 0.923 at 6 and 7, 0.905
   at 10); gaphack-refine least. Max-lump 16 is worse than 12 in every tool. Not adopted, inside
   the tie margin and unchecked on held-out data: min-split 5 with a larger fallback cut in
-  gaphack-refine (min-split 5, cut 8, adopted in 0.8.1 after the new rules moved the optimum),
+  gaphack-refine (min-split 5, cut 8, adopted in 0.9.0 after the new rules moved the optimum),
   min-split 7 in full mode. Three families were kept out of the sweep for such a check (scored
-  once on 2026-12-17, see "Held-out Check of 0.8.1").
-- **Input order no longer matters in `gaphack` (0.8.1).** `core.py` breaks ties between equally
+  once on 2026-12-17, see "Held-out Check of 0.9.0").
+- **Input order no longer matters in `gaphack` (0.9.0).** `core.py` breaks ties between equally
   good merges by position, and lattice distances tie often: three input orders gave 42, 44 and 41
   clades split (SPOA: 64 to 78), and on the 97 sweep regions two shuffles changed the result on
   43. Given the sequences, `GapOptimizedClustering.cluster(..., sequences=)` clusters the rows in
@@ -505,7 +505,7 @@ field itself, so changing a default here does not change the command: change bot
 - `PairwiseDistanceStore.save` writes a temporary file named for the process and replaces the
   cache with it, so runs that share a cache folder do not collide (with one fixed temporary
   name, runs on the same input failed with `FileNotFoundError`, once after refinement had
-  finished: fixed in 0.8.1). The last to finish wins, which is safe because only the same
+  finished: fixed in 0.9.0). The last to finish wins, which is safe because only the same
   fingerprint gives the same name. The commands save through `save_or_warn`: a cache that
   cannot be written is a warning, never the end of a run
 - `refine_acceptance.py`: `hybrid:3` accepts everything for 3 iterations, then only strict
@@ -546,7 +546,7 @@ field itself, so changing a default here does not change the command: change bot
   a species with more sequences could never share one scope, and results depended on the limit;
   from 750 up they did not. `--split-max-size` (300) keeps the split pass, which uses the slow
   local gap, from following it
-- `refine_thresholds.py`: **CLI thresholds are whole numbers of mismatches** (min-split 5, 4 before 0.8.1,
+- `refine_thresholds.py`: **CLI thresholds are whole numbers of mismatches** (min-split 5, 4 before 0.9.0,
   max-lump 12, close = max-lump, placement margin 4, fallback cut 8). Store distances are mismatches / median
   length, so a fractional threshold lands on different counts at nearby lengths. On the fidelity
   sets, one mismatch of min-split moves results more than any other setting. Defaults apply at
@@ -692,7 +692,7 @@ that earlier notes described do not exist in `RefinementConfig`.
 - Maintains global clustering quality while processing incrementally
 - Would require additional logic for determining when full refinement is needed
 
-### gaphack-blast: Alternative Groupings (`alt_gaps`, Since 0.8.1)
+### gaphack-blast: Alternative Groupings (`alt_gaps`, Since 0.9.0)
 Proposed 2026-12-15 after a user-reported BLAST page, built 2026-12-16. A single answer hides the
 alternative: on that page one specimen lies about 13 mismatches from a tight group of 41, with the
 next group about 37 away. Target mode keeps the widest gap (the specimen alone 2.05%, with the 41

@@ -25,11 +25,11 @@ UNDEFINED_GAP = {'gap_size': None, 'gap_exists': False, 'intra_upper': None, 'in
 # differs by about 1e-16. Without a tolerance, rounding decides ties.
 GAP_TIE_TOLERANCE = 1e-12
 
-# The rules of full mode before 0.8.1: no presumed width, gaps compared exactly, ties to the earlier
+# The rules of full mode before 0.9.0: no presumed width, gaps compared exactly, ties to the earlier
 # configuration. gaphack-refine keeps them with RefinementConfig.previous_algorithm()
 PREVIOUS_GAP_RULES = dict(presumed_width=None, gap_tie_tolerance=0.0, gap_ties="split")
 
-# gaphack-refine's rules for its scopes and split pass since 0.8.1: gaps compared within the
+# gaphack-refine's rules for its scopes and split pass since 0.9.0: gaps compared within the
 # tolerance, ties still to the earlier configuration (ties to the merged one changed more and did no
 # better there), and no width floor in the gap (refine applies its own presumed width to placement,
 # the split pass and the merge of gapless clusters; a floor in the gap as well changed nothing)
@@ -554,7 +554,7 @@ class LocalGapCalculator:
             max_lump: Maximum distance threshold for merging clusters (default 0.02)
 
             width_floor: No cluster is taken as narrower than this (the presumed width); a single
-                sequence is exactly this wide (0, the default, was the only rule before 0.8.1)
+                sequence is exactly this wide (0, the default, was the only rule before 0.9.0)
 
         Note: Uses fixed multi-percentile calculation [90, 95, 100] for robustness.
         """
@@ -742,13 +742,13 @@ class GapOptimizedClustering:
                    to 0.0 (tie-breaking disabled) with a log message.
             presumed_width: With the local gap, no cluster is taken as narrower than this
                 distance, and a single sequence is exactly that wide, as in target mode.
-                "half" (default): half of min_split. None: 0, the rule before 0.8.1. The global
+                "half" (default): half of min_split. None: 0, the rule before 0.9.0. The global
                 gap pools the distances within all clusters, so it has no per-cluster width.
             gap_tie_tolerance: Configuration gaps closer than this are equal (default
-                GAP_TIE_TOLERANCE; 0 compares them exactly, as before 0.8.1)
+                GAP_TIE_TOLERANCE; 0 compares them exactly, as before 0.9.0)
             gap_ties: Which of two configurations with equal gaps wins: "merged" (default; the
                 later, with fewer clusters, like target mode's larger cluster) or "split" (the
-                earlier, the rule before 0.8.1)
+                earlier, the rule before 0.9.0)
             count_identical_once: When cluster() is given the sequences, cluster identical ones
                 (case ignored) as one, so copies add no weight to the percentiles (default)
             content_order: When cluster() is given the sequences, cluster them in content order,

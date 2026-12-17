@@ -558,7 +558,7 @@ Examples:
                                f"(no pairwise distances needed)")
             
             # The target cluster is always cluster 1, also when it is a seed on its own: since
-            # 0.8.1 the presumed width gives a lone seed a gap, so that is a result like any other
+            # 0.9.0 the presumed width gives a lone seed a gap, so that is a result like any other
             clusters = [target_cluster]
             singletons = remaining_sequences
             logging.info(f"Target cluster: {len(target_cluster)} sequence{'s' if len(target_cluster) != 1 else ''}"

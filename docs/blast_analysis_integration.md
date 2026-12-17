@@ -234,7 +234,7 @@ Each identity distribution has `count`, `min`, `p5`, `p10`, `p25`, `median`, `p7
 Each gap entry has `intra_lower_identity`, `inter_upper_identity`, `gap_size_percent`
 and `gap_exists`, or is `null` when there are no pairs between the clusters. The query
 cluster's side is taken as no higher than 100% less the presumed width, and a query alone in
-its cluster as exactly that (before 0.8.1 its gaps were `null`).
+its cluster as exactly that (before 0.9.0 its gaps were `null`).
 At percentile P the query cluster's within-cluster identities are cut at their
 (100−P)th percentile and the between-cluster identities at their Pth percentile, so
 `p100` compares the lowest identity within the query cluster with the highest identity
@@ -316,13 +316,13 @@ presumed width % = 100 * presumed_width_mismatches / normalization_length
   no size within max-lump has a positive gap, the cluster is chosen by default (the size with
   the least negative gap, or every hit within reach); the identities to the query can then
   still separate by chance, and `gap_size_percent` is positive while `barcode_gap_found` is
-  `false`. The text output says so on the "Barcode gap found" line. (Before 0.8.1 only
+  `false`. The text output says so on the "Barcode gap found" line. (Before 0.9.0 only
   `gap_size_percent` decided.)
 - **The presumed width**: the lowest identity within the query cluster counts as at most
   100% less `presumed_width_mismatches` (as a percentage of `normalization_length`), and a
   query alone in its cluster as exactly that, as if a second record of it lay that far away.
   So `gap_size_percent = min(intra_cluster_identity.min, 100 - presumed width) -
-  nearest_non_member_identity`. (Before 0.8.1 a query alone used its identity to itself, 100%,
+  nearest_non_member_identity`. (Before 0.9.0 a query alone used its identity to itself, 100%,
   and its gap was the whole distance to the nearest hit.)
 - **`null`**: no hit lies outside the query cluster, so there is nothing to compare with.
   `barcode_gap_found` is then `false`.
@@ -577,7 +577,7 @@ def interpret_result(result: dict) -> str:
         return f"Analysis had issues: {'; '.join(issues)}"
 
     if summary["query_cluster_size"] == 1:
-        if summary["barcode_gap_found"]:     # since 0.8.1 a query alone can be set apart by a gap
+        if summary["barcode_gap_found"]:     # since 0.9.0 a query alone can be set apart by a gap
             return f"Query stands apart from every hit ({summary['gap_size_percent']:.1f}% barcode gap)"
         return "Query has no close matches in the database"
 
@@ -597,7 +597,7 @@ def interpret_result(result: dict) -> str:
 
 | Warning | Meaning | Action |
 |---------|---------|--------|
-| "Query has no close matches" | Query alone in its cluster: no hit within min-split | Check query quality; may be a novel species. `barcode_gap_found` says whether a barcode gap sets it apart (since 0.8.1 a query alone can be chosen by one) |
+| "Query has no close matches" | Query alone in its cluster: no hit within min-split | Check query quality; may be a novel species. `barcode_gap_found` says whether a barcode gap sets it apart (since 0.9.0 a query alone can be chosen by one) |
 | "N sequences had insufficient overlap" | Short/divergent sequences | May need to filter input |
 | "MSA alignment failed" | Only with `distance_method="spoa"`: SPOA couldn't align the sequences, or is not installed | Check for chimeras or non-homologous sequences |
 | "No sequences outside the query cluster; no nearest cluster" | `--nearest-cluster` with every sequence in the query cluster | None needed |

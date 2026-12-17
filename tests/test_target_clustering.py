@@ -364,7 +364,7 @@ class TestMandatoryMerges:
     def test_stragglers_of_a_neighbouring_group_do_not_discard_the_query(self, percentile):
         """A query and its identical twin 12-13 mismatches from a tight group of 41, nothing
         farther, max-lump 20. Once most of the group has joined, the last members fall within
-        min_split of the grown cluster at P95, though they are 13 from the query. Until 0.8.1
+        min_split of the grown cluster at P95, though they are 13 from the query. Until 0.9.0
         those merges discarded every earlier configuration, so P95 lumped all 43 (with an
         undefined gap) while P100 split. Leaving the group out leaves nothing within min_split
         of the query outside, so it stays a candidate, and its gap wins."""
@@ -436,7 +436,7 @@ class TestMandatoryMerges:
 class TestUndefinedGap:
     """A configuration with no pairs on one side has no gap: it is reported as None, and competes
     as 0. Every sequence taken in has no pairs between; the query alone has none within, but
-    since 0.8.1 it is presumed as wide as half of min_split (TestPresumedWidth), so its gap is
+    since 0.9.0 it is presumed as wide as half of min_split (TestPresumedWidth), so its gap is
     undefined only without a presumed width (presumed_width=None, the rule of 0.8.0)."""
 
     @staticmethod
