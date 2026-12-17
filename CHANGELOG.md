@@ -24,6 +24,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TargetModeClustering(alternative_min_gap=..., alternatives_max_lump=...)`.
 
 ### Changed
+- **Target mode gives a tie between equal gaps to the larger cluster, as its rule says, not to
+  rounding.** The same gap reached by different arithmetic can differ in the last digits (about
+  1e-16), and gaps were compared exactly, so rounding often decided a tie for the smaller cluster.
+  Gaps within 1e-12 of each other are now equal (`GAP_TIE_TOLERANCE`; two different gaps on
+  whole-mismatch distances differ by about 1e-5 or more), and a gap of 0 that rounding makes
+  2e-15 no longer counts as a barcode gap. On 5,700 test pages the query cluster changes on 2.1%
+  / 1.8% of pages at P95 (two halves of the data) and 1.1% / 1.5% at P100, always to the larger
+  of the tied sizes: per-name F1 +0.0002 / +0.0004 at P95 and +0.0000 / +0.0006 at P100, and on
+  the changed pages the query cluster cuts a well-supported supertree clade about half as often
+  (P95: 65% / 77% of them before, 33% / 50% after). `TargetModeClustering(gap_tie_tolerance=0)`
+  compares exactly, as before. Full mode is unchanged so far.
 - **A single sequence is treated like a few near-identical ones (presumed width).** A barcode gap
   compares a cluster's spread with its distance to the rest, and one sequence has no spread to
   measure, so each tool used a convention that two identical records escaped: whether a specimen

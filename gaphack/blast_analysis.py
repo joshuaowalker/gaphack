@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import List, Dict, Optional, Any, Tuple
 import numpy as np
 
-from .target_clustering import TargetModeClustering
+from .target_clustering import GAP_TIE_TOLERANCE, TargetModeClustering
 from .refine_nogap import MERGE_MIN_GAP
 from .distance_providers import (MSACachedDistanceProvider, PairwiseDistanceProvider,
                                  SubsetDistanceProvider)
@@ -116,7 +116,7 @@ def _percentile_gap(intra: List[float], inter: List[float], percentile: int,
     gap = intra_lower - inter_upper
     return PercentileGap(percentile=percentile, intra_lower_identity=intra_lower,
                          inter_upper_identity=inter_upper, gap_size_percent=gap,
-                         gap_exists=gap > 0)
+                         gap_exists=gap > 100 * GAP_TIE_TOLERANCE)
 
 
 @dataclass
@@ -1039,7 +1039,9 @@ class BlastAnalyzer:
             # negative gap, or everything within reach), and the identities to the query can
             # still separate by chance
             chosen_gap = (clustering_metrics or {}).get('best_config', {}).get('gap_size')
-            gap_found = gap_size_percent > 0 and chosen_gap is not None and chosen_gap > 0
+            # A gap of 0 computed as 1e-15 is still 0 (GAP_TIE_TOLERANCE)
+            gap_found = (gap_size_percent > 100 * GAP_TIE_TOLERANCE and chosen_gap is not None
+                         and chosen_gap > GAP_TIE_TOLERANCE)
         else:
             gap_found = False
             gap_size_percent = None

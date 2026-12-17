@@ -639,3 +639,57 @@ class TestAlternatives:
             TargetModeClustering(alternative_min_gap=0)
         with pytest.raises(ValueError):
             TargetModeClustering(max_lump=0.02, alternatives_max_lump=0.01)
+
+
+class TestGapTies:
+    """Equal gaps reached by different arithmetic can differ by rounding (about 1e-16); within
+    GAP_TIE_TOLERANCE they are equal, so a tie goes to the larger cluster as the rule says."""
+
+    L = 600.0
+
+    def _cluster(self, positions, percentile, **settings):
+        x = np.array(positions, dtype=float)
+        clustering = TargetModeClustering(min_split=(6 + 1e-6) / self.L, max_lump=(12 + 1e-6) / self.L,
+                                          target_percentile=percentile, show_progress=False, **settings)
+        return clustering.cluster(PrecomputedDistanceProvider(np.abs(x[:, None] - x[None, :]) / self.L), [0])
+
+    def test_widest_gap(self):
+        from gaphack.target_clustering import widest_gap
+        g = 8 / 609
+        below = float(np.nextafter(g, -1.0))
+        assert widest_gap([g, below]) == 1                   # a tie: the later, larger
+        assert widest_gap([g, below], tolerance=0.0) == 0    # decided by rounding
+        assert widest_gap([g, g - 1e-6]) == 0                # a real difference
+        assert widest_gap([-1.0, 2.0, 1.0]) == 1
+
+    def test_peaks_see_a_plateau_through_rounding(self):
+        g = 3 / 600
+        below = float(np.nextafter(g, -1.0))
+        assert prominent_peaks([g, below, -0.01], 1 / 600) == [1]
+        assert prominent_peaks([g, below, -0.01], 1 / 600, tolerance=0.0) == [0]
+
+    def test_a_tie_with_a_positive_gap(self):
+        # Two sizes with a gap of 2.35 mismatches; exactly compared, the smaller wins by rounding
+        positions = [0, 1, 3, 4, 5, 9, 15, 18, 20, 24, 27, 33, 34, 35, 37]
+        exact, _, a = self._cluster(positions, 95, gap_tie_tolerance=0.0)
+        tolerant, _, b = self._cluster(positions, 95)
+        assert len(exact) == 5 and len(tolerant) == 6
+        assert a['best_config']['gap_size'] * self.L == pytest.approx(2.35)
+        assert b['best_config']['gap_size'] * self.L == pytest.approx(2.35)
+
+    def test_a_tie_without_a_gap(self):
+        positions = [0, 5, 7, 11, 11, 17, 18, 20, 20, 24, 28]
+        exact, _, _ = self._cluster(positions, 100, gap_tie_tolerance=0.0)
+        tolerant, _, _ = self._cluster(positions, 100)
+        assert len(exact) == 2 and len(tolerant) == 3
+
+    def test_a_zero_gap_does_not_exist(self):
+        # A true gap of 0 that rounding makes 2e-15: not a barcode gap
+        _, _, info = self._cluster([0, 2, 6, 9, 16, 18, 29, 36], 95)
+        gap = info['best_config']['gap_size']
+        assert abs(gap) < 1e-12
+        assert not info['best_config']['gap_metrics']['p95']['gap_exists']
+
+    def test_tolerance_is_checked(self):
+        with pytest.raises(ValueError):
+            TargetModeClustering(gap_tie_tolerance=-1)
