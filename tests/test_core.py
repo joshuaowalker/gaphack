@@ -1012,3 +1012,92 @@ class TestUndefinedGap:
         assert metrics['best_config']['gap_size'] == pytest.approx((28 - 2) / self.L, abs=1 / self.L)
         text = json.dumps(metrics)
         assert "NaN" not in text and "Infinity" not in text
+
+
+class TestRulesOf081:
+    """Full mode under the rules shared with target mode since 0.8.1: a presumed width for the
+    local gap, gaps compared within GAP_TIE_TOLERANCE with ties to the more merged configuration,
+    and, given the sequences, identical sequences once and rows in content order."""
+
+    L = 600.0
+
+    def _matrix(self, positions, order=None):
+        x = np.array(positions, dtype=float)
+        if order is not None:
+            x = x[order]
+        return np.abs(x[:, None] - x[None, :]) / self.L
+
+    def _clustering(self, **settings):
+        return GapOptimizedClustering(min_split=(6 + 1e-6) / self.L, max_lump=(12 + 1e-6) / self.L,
+                                      show_progress=False, single_process=True, gap_method="local", **settings)
+
+    def test_defaults_and_previous_rules(self):
+        from gaphack.core import GAP_TIE_TOLERANCE, PREVIOUS_GAP_RULES
+        c = GapOptimizedClustering(min_split=0.01)
+        assert c.presumed_width == pytest.approx(0.005) and c.width_floor == pytest.approx(0.005)
+        assert c.gap_tie_tolerance == GAP_TIE_TOLERANCE and c.gap_ties == "merged"
+        assert c.count_identical_once and c.content_order
+        old = GapOptimizedClustering(**PREVIOUS_GAP_RULES)
+        assert old.width_floor == 0.0 and old.gap_tie_tolerance == 0.0 and old.gap_ties == "split"
+        for bad in (dict(presumed_width=-1), dict(gap_tie_tolerance=-1), dict(gap_ties="sideways")):
+            with pytest.raises(ValueError):
+                GapOptimizedClustering(**bad)
+
+    def test_local_gap_floors_widths(self):
+        from gaphack.core import DistanceCache, LocalGapCalculator
+        matrix = self._matrix([0, 10, 10.5])
+        cache = DistanceCache(matrix)
+        clusters = [{0}, {1, 2}]
+        plain = LocalGapCalculator().calculate_cluster_gap(0, clusters, cache)
+        floored = LocalGapCalculator(width_floor=3 / self.L).calculate_cluster_gap(0, clusters, cache)
+        assert plain - floored == pytest.approx(3 * 3 / self.L)     # three percentiles, 3 wide each
+        pair = LocalGapCalculator(width_floor=3 / self.L).calculate_cluster_gap(1, clusters, cache)
+        # 0.5 wide, taken as 3; its distance to the singleton at the 10th, 5th and 0th percentile
+        assert pair == pytest.approx((10.05 + 10.025 + 10 - 3 * 3) / self.L)
+
+    def test_ties(self):
+        g = 8 / 609
+        below = float(np.nextafter(g, -1.0))
+        merged, split = self._clustering(), self._clustering(gap_ties="split")
+        assert merged._better_gap(below, g) and not split._better_gap(below, g)
+        assert merged._better_gap(g + 1e-6, g) and split._better_gap(g + 1e-6, g)
+        assert not merged._better_gap(g - 1e-6, g)
+        exact = self._clustering(gap_ties="split", gap_tie_tolerance=0.0)
+        assert exact._better_gap(float(np.nextafter(g, 1.0)), g)    # rounding decides
+
+    def test_content_order_removes_the_input_order(self):
+        from gaphack.core import PREVIOUS_GAP_RULES
+        positions = [3, 3, 7, 10, 12, 12, 16, 20, 24, 39]
+        names = [f"S{chr(65 + i)}" for i in range(len(positions))]
+
+        def partition(order, sequences, **settings):
+            found, lone, _ = self._clustering(**settings).cluster(
+                self._matrix(positions, order), normalization_length=600,
+                sequences=None if sequences is None else [sequences[i] for i in order])
+            return ({frozenset(order[j] for j in c) for c in found}, {order[j] for j in lone})
+
+        forward, backward = list(range(len(positions))), list(range(len(positions)))[::-1]
+        assert (partition(forward, None, **PREVIOUS_GAP_RULES)
+                != partition(backward, None, **PREVIOUS_GAP_RULES))      # the order decided a tie
+        assert partition(forward, names) == partition(backward, names)
+
+    def test_identical_sequences_count_once(self):
+        # Two identical records with nothing within max-lump: the pair is one row, and comes back
+        # as a cluster of its own
+        positions = [0, 0, 20, 40]
+        found, lone, info = self._clustering().cluster(self._matrix(positions), normalization_length=600,
+                                                       sequences=["AAAA", "aaaa", "CCCC", "GGGG"])
+        assert info["distinct_sequences"] == 3
+        assert [0, 1] in [sorted(c) for c in found]
+        assert 0 not in lone and 1 not in lone
+
+    def test_histogram_clustering_takes_sequences_too(self):
+        from gaphack.gap_histogram import HistogramGapClustering
+        positions = [3, 3, 7, 10, 12, 12, 16, 20, 24, 39]
+        names = [f"S{chr(65 + i)}" for i in range(len(positions))]
+        clustering = HistogramGapClustering(min_split=(6 + 1e-6) / self.L, max_lump=(12 + 1e-6) / self.L,
+                                            show_progress=False, gap_method="global")
+        a = clustering.cluster(self._matrix(positions), 600, names)
+        order = list(range(len(positions)))[::-1]
+        b = clustering.cluster(self._matrix(positions, order), 600, [names[i] for i in order])
+        assert {frozenset(c) for c in a[0]} == {frozenset(order[j] for j in c) for c in b[0]}

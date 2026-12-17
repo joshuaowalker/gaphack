@@ -251,7 +251,12 @@ class HistogramGapClustering(GapOptimizedClustering):
         self._counts: Optional[_DistanceCounts] = None
 
     def cluster(self, distance_matrix: np.ndarray,
-                normalization_length: Optional[int] = None) -> Tuple[List[List[int]], List[int], Dict]:
+                normalization_length: Optional[int] = None,
+                sequences: Optional[List[str]] = None) -> Tuple[List[List[int]], List[int], Dict]:
+        if sequences is not None and (self.count_identical_once or self.content_order):
+            if len(sequences) != len(distance_matrix):
+                raise ValueError(f"{len(sequences)} sequences for a {len(distance_matrix)}-row matrix")
+            return self._cluster_by_content(distance_matrix, normalization_length, sequences)
         self._counts = None
         if self.gap_method == 'global':
             self._counts = _DistanceCounts.build(distance_matrix, self.target_percentile, self.max_lump)

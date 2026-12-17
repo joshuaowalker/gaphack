@@ -19,6 +19,16 @@ import os
 # GapOptimizedClustering._gap_is_undefined and target mode). Reported as None, never as a number
 UNDEFINED_GAP = {'gap_size': None, 'gap_exists': False, 'intra_upper': None, 'inter_lower': None}
 
+# Gaps closer than this are equal. Distances are mismatches over a length, and the percentiles of
+# a gap interpolate in steps of 0.01 to 0.05 of a mismatch, so two different gaps differ by about
+# 1e-5 or more (1 / length is 1.7e-3 at 600 bp); the same gap reached by different arithmetic
+# differs by about 1e-16. Without a tolerance, rounding decides ties.
+GAP_TIE_TOLERANCE = 1e-12
+
+# The rules of full mode before 0.8.1, for callers that keep them (gaphack-refine, until it is tuned
+# for the new ones): no presumed width, gaps compared exactly, ties to the earlier configuration
+PREVIOUS_GAP_RULES = dict(presumed_width=None, gap_tie_tolerance=0.0, gap_ties="split")
+
 
 def _merge_candidate_key(gap: float, merge_distance: float, epsilon: float) -> tuple:
     """Comparison key for choosing among candidate merges.
@@ -47,7 +57,7 @@ class PersistentWorker:
     """
     
     def __init__(self, distance_matrix, min_split, max_lump, target_percentile, gap_method='global',
-                 alpha=0.0, tie_break_epsilon=0.0):
+                 alpha=0.0, tie_break_epsilon=0.0, width_floor=0.0):
         """Initialize worker with persistent cache and gap calculator."""
         self.distance_matrix = distance_matrix
         self.min_split = min_split
@@ -62,7 +72,7 @@ class PersistentWorker:
 
         # Choose gap calculator based on gap_method
         if gap_method == 'local':
-            self.gap_calculator = LocalGapCalculator(alpha=alpha, max_lump=max_lump)
+            self.gap_calculator = LocalGapCalculator(alpha=alpha, max_lump=max_lump, width_floor=width_floor)
         else:
             self.gap_calculator = GapCalculator(target_percentile)
 
@@ -178,11 +188,11 @@ _worker_instance = None
 
 
 def _init_worker(distance_matrix, min_split, max_lump, target_percentile, gap_method='global',
-                 alpha=0.0, tie_break_epsilon=0.0):
+                 alpha=0.0, tie_break_epsilon=0.0, width_floor=0.0):
     """Initialize persistent worker instance for this process."""
     global _worker_instance
     _worker_instance = PersistentWorker(distance_matrix, min_split, max_lump, target_percentile, gap_method,
-                                       alpha, tie_break_epsilon)
+                                       alpha, tie_break_epsilon, width_floor)
 
 
 def _evaluate_merge_pairs_multiprocess_worker(args):
@@ -498,7 +508,7 @@ class GapCalculator:
         gap_size = inter_lower - intra_upper
         
         return {
-            'gap_exists': bool(gap_size > 0),
+            'gap_exists': bool(gap_size > GAP_TIE_TOLERANCE),
             'gap_size': float(gap_size),
             'intra_upper': float(intra_upper),
             'inter_lower': float(inter_lower)
@@ -525,7 +535,7 @@ class LocalGapCalculator:
     issues under the rug."
     """
 
-    def __init__(self, alpha: float = 0.0, max_lump=0.02):
+    def __init__(self, alpha: float = 0.0, max_lump=0.02, width_floor: float = 0.0):
         """
         Initialize local gap calculator.
 
@@ -537,11 +547,15 @@ class LocalGapCalculator:
                    0.5 = moderate parsimony (recommended starting point)
             max_lump: Maximum distance threshold for merging clusters (default 0.02)
 
+            width_floor: No cluster is taken as narrower than this (the presumed width); a single
+                sequence is exactly this wide (0, the default, was the only rule before 0.8.1)
+
         Note: Uses fixed multi-percentile calculation [90, 95, 100] for robustness.
         """
         self.percentiles = [90, 95, 100]  # Hardcoded multi-percentile
         self.alpha = alpha
         self.max_lump = max_lump
+        self.width_floor = width_floor
 
     def _calculate_percentile(self, sorted_values: List[float], percentile: float) -> float:
         """Calculate percentile from sorted values with linear interpolation."""
@@ -583,9 +597,9 @@ class LocalGapCalculator:
         for percentile in self.percentiles:
             # Calculate intra-cluster upper bound at this percentile
             if len(cluster) == 1:
-                intra_upper = 0.0
+                intra_upper = self.width_floor
             else:
-                intra_upper = self._calculate_percentile(intra_distances, percentile)
+                intra_upper = max(self._calculate_percentile(intra_distances, percentile), self.width_floor)
 
             # Find nearest neighbor cluster at this percentile
             min_inter_lower = float('inf')
@@ -681,7 +695,12 @@ class GapOptimizedClustering:
                  single_process: bool = False,
                  gap_method: str = 'local',
                  alpha: float = 0.0,
-                 tie_break_epsilon: Union[float, str] = "auto"):
+                 tie_break_epsilon: Union[float, str] = "auto",
+                 presumed_width: Union[float, str, None] = "half",
+                 gap_tie_tolerance: float = GAP_TIE_TOLERANCE,
+                 gap_ties: str = "merged",
+                 count_identical_once: bool = True,
+                 content_order: bool = True):
         """
         Initialize the gap-optimized clustering algorithm.
 
@@ -715,6 +734,19 @@ class GapOptimizedClustering:
                    half a lattice quantum is the chosen balance. Requires the caller to
                    pass normalization_length to cluster(); without it, auto falls back
                    to 0.0 (tie-breaking disabled) with a log message.
+            presumed_width: With the local gap, no cluster is taken as narrower than this
+                distance, and a single sequence is exactly that wide, as in target mode.
+                "half" (default): half of min_split. None: 0, the rule before 0.8.1. The global
+                gap pools the distances within all clusters, so it has no per-cluster width.
+            gap_tie_tolerance: Configuration gaps closer than this are equal (default
+                GAP_TIE_TOLERANCE; 0 compares them exactly, as before 0.8.1)
+            gap_ties: Which of two configurations with equal gaps wins: "merged" (default; the
+                later, with fewer clusters, like target mode's larger cluster) or "split" (the
+                earlier, the rule before 0.8.1)
+            count_identical_once: When cluster() is given the sequences, cluster identical ones
+                (case ignored) as one, so copies add no weight to the percentiles (default)
+            content_order: When cluster() is given the sequences, cluster them in content order,
+                so the result does not depend on input order (default)
         """
         self.min_split = min_split
         self.max_lump = max_lump
@@ -733,6 +765,21 @@ class GapOptimizedClustering:
             tie_break_epsilon = float(tie_break_epsilon)
             if tie_break_epsilon < 0:
                 raise ValueError(f"tie_break_epsilon must be >= 0 or 'auto', got {tie_break_epsilon}")
+        if presumed_width == "half":
+            presumed_width = min_split / 2
+        elif presumed_width is not None and not (isinstance(presumed_width, (int, float))
+                                                 and 0 <= presumed_width < float("inf")):
+            raise ValueError(f'presumed_width must be a distance >= 0, "half" or None, got {presumed_width!r}')
+        self.presumed_width = None if presumed_width is None else float(presumed_width)
+        self.width_floor = 0.0 if self.presumed_width is None else self.presumed_width
+        if not 0 <= gap_tie_tolerance < float("inf"):
+            raise ValueError(f"gap_tie_tolerance must be >= 0, got {gap_tie_tolerance!r}")
+        if gap_ties not in ("merged", "split"):
+            raise ValueError(f'gap_ties must be "merged" or "split", got {gap_ties!r}')
+        self.gap_tie_tolerance = gap_tie_tolerance
+        self.gap_ties = gap_ties
+        self.count_identical_once = count_identical_once
+        self.content_order = content_order
         self.tie_break_epsilon = tie_break_epsilon
 
         # Validate gap_method
@@ -766,8 +813,42 @@ class GapOptimizedClustering:
                          "available; tie-breaking disabled for this run")
         return 0.0
 
+    def _better_gap(self, gap: float, best: float) -> bool:
+        """Whether a later configuration with this gap replaces the best so far."""
+        if self.gap_ties == "merged":
+            return gap >= best - self.gap_tie_tolerance
+        return gap > best + self.gap_tie_tolerance
+
+    def _cluster_by_content(self, distance_matrix: np.ndarray, normalization_length: Optional[int],
+                            sequences: List[str]) -> Tuple[List[List[int]], List[int], Dict]:
+        """Cluster one row per group of identical sequences (count_identical_once), groups in
+        content order (content_order), and give each group the place of its row."""
+        groups: Dict[str, List[int]] = {}
+        for i, sequence in enumerate(sequences):
+            key = sequence.upper() if self.count_identical_once else (sequence.upper(), i)
+            groups.setdefault(key, []).append(i)
+        keys = sorted(groups) if self.content_order else list(groups)
+        members = [groups[k] for k in keys]
+        rows = [group[0] for group in members]
+        matrix = np.asarray(distance_matrix)[np.ix_(rows, rows)]
+        found, lone, info = self.cluster(matrix, normalization_length)
+        clusters = [sorted(i for slot in cluster for i in members[slot]) for cluster in found]
+        singletons = []
+        for slot in lone:
+            if len(members[slot]) > 1:
+                clusters.append(sorted(members[slot]))      # identical records: a cluster
+            else:
+                singletons.append(members[slot][0])
+        clusters.sort(key=len, reverse=True)
+        best = info.get('best_config', {})
+        if 'clusters' in best:
+            best['clusters'] = [sorted(i for slot in cluster for i in members[slot]) for cluster in best['clusters']]
+        info['distinct_sequences'] = len(members)
+        return clusters, sorted(singletons), info
+
     def cluster(self, distance_matrix: np.ndarray,
-                normalization_length: Optional[int] = None) -> Tuple[List[List[int]], List[int], Dict]:
+                normalization_length: Optional[int] = None,
+                sequences: Optional[List[str]] = None) -> Tuple[List[List[int]], List[int], Dict]:
         """
         Perform gap-optimized hierarchical clustering.
 
@@ -775,6 +856,9 @@ class GapOptimizedClustering:
             distance_matrix: Pairwise distance matrix (n x n numpy array)
             normalization_length: Median sequence length the distance matrix was
                 normalized by (used to derive tie_break_epsilon="auto"; optional)
+            sequences: The sequences of the matrix's rows (optional). With them, identical
+                sequences count once and rows are clustered in content order (see
+                count_identical_once and content_order)
 
         Returns:
             Tuple of (clusters, singletons, gap_history) where:
@@ -782,6 +866,10 @@ class GapOptimizedClustering:
             - singletons is List[int] of singleton indices
             - gap_history is Dict containing optimization history
         """
+        if sequences is not None and (self.count_identical_once or self.content_order):
+            if len(sequences) != len(distance_matrix):
+                raise ValueError(f"{len(sequences)} sequences for a {len(distance_matrix)}-row matrix")
+            return self._cluster_by_content(distance_matrix, normalization_length, sequences)
         self._resolved_tie_break_epsilon = self._resolve_tie_break_epsilon(normalization_length)
         n = len(distance_matrix)
 
@@ -894,7 +982,7 @@ class GapOptimizedClustering:
                 max_workers=num_threads,
                 initializer=_init_worker,
                 initargs=(cache.distance_matrix, self.min_split, self.max_lump, self.target_percentile,
-                         self.gap_method, self.alpha, self._resolved_tie_break_epsilon)
+                         self.gap_method, self.alpha, self._resolved_tie_break_epsilon, self.width_floor)
             )
         
         try:
@@ -936,8 +1024,8 @@ class GapOptimizedClustering:
                     'gap_exists': False if undefined else gap_exists
                 })
                 
-                # Track best configuration encountered so far
-                if current_gap > best_config['gap_size']:
+                # Track best configuration encountered so far (equal gaps: see gap_ties)
+                if self._better_gap(current_gap, best_config['gap_size']):
                     best_config = {
                         'clusters': copy.deepcopy(clusters),
                         'gap_size': float(current_gap),
@@ -1050,7 +1138,7 @@ class GapOptimizedClustering:
     def _make_gap_calculator(self):
         """The gap calculator for this run, chosen by gap_method."""
         if self.gap_method == 'local':
-            return LocalGapCalculator(alpha=self.alpha, max_lump=self.max_lump)
+            return LocalGapCalculator(alpha=self.alpha, max_lump=self.max_lump, width_floor=self.width_floor)
         return GapCalculator(self.target_percentile)
 
     def _find_next_merge_candidate(self, clusters: List[Set[int]], 

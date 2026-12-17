@@ -11,7 +11,7 @@ from typing import List, Dict, Tuple, Optional, Set, Union
 import numpy as np
 from tqdm import tqdm
 
-from .core import UNDEFINED_GAP, GapCalculator
+from .core import GAP_TIE_TOLERANCE, UNDEFINED_GAP, GapCalculator
 from .distance_providers import DistanceProvider, SubsetDistanceProvider
 
 # A configuration's gap is undefined (None, metrics UNDEFINED_GAP) when it has no pairs on one
@@ -29,12 +29,6 @@ def shown_gap(gap: Optional[float]) -> str:
     return "undefined" if gap is None else f"{gap:.4f}"
 
 
-# Gaps closer than this are equal. Distances are mismatches over a length, and the percentiles of
-# a gap interpolate in steps of 0.01 to 0.05 of a mismatch, so two different gaps differ by about
-# 1e-5 or more (1 / length is 1.7e-3 at 600 bp); the same gap reached by different arithmetic
-# differs by about 1e-16. Without a tolerance, rounding could decide a tie the rule gives to the
-# larger cluster.
-GAP_TIE_TOLERANCE = 1e-12
 
 
 def widest_gap(gaps: List[float], tolerance: float = GAP_TIE_TOLERANCE) -> int:

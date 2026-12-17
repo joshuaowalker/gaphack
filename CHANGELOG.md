@@ -24,6 +24,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `TargetModeClustering(alternative_min_gap=..., alternatives_max_lump=...)`.
 
 ### Changed
+- **Full mode (`gaphack`) follows target mode's new rules, and no longer depends on input
+  order.** Given the sequences (as the command always is), it clusters identical sequences once
+  and works through the sequences in content order: where two merges were equally good it took
+  the one it met first in the input, so on 97 test regions a shuffled input changed the result
+  on 43; now on none. The local gap (the default) takes no cluster as narrower than the presumed
+  width (half of min-split; `--presumed-width-mismatches` now applies here too); a single
+  sequence was 0 wide, which favoured singletons. Gaps are compared within `GAP_TIE_TOLERANCE`,
+  ties to the more merged configuration (`gap_ties`). Measured against the rules before 0.8.1 on
+  the 97 regions (two halves of the data): per-name F1 -0.0049 / -0.0055 (intervals include 0),
+  well-supported supertree clades cut 196 -> 171 / 158 -> 131, about 115 fewer clusters per
+  half. `gaphack-refine` keeps the earlier rules for now (`PREVIOUS_GAP_RULES` in `core.py`).
 - **Target mode gives a tie between equal gaps to the larger cluster, as its rule says, not to
   rounding.** The same gap reached by different arithmetic can differ in the last digits (about
   1e-16), and gaps were compared exactly, so rounding often decided a tie for the smaller cluster.

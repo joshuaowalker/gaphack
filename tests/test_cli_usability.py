@@ -553,9 +553,11 @@ class TestPresumedWidthOption:
         assert _run(blast_main, "gaphack-blast", RUSSULA_50, "-q", "--presumed-width-mismatches", value,
                     "-o", tmp_path / "result.json") == 1
 
-    def test_gaphack_takes_it_in_target_mode_only(self, tmp_path):
+    def test_gaphack_takes_it_in_target_mode_and_with_the_local_gap(self, tmp_path):
         assert _run(gaphack_main, "gaphack", RUSSULA_50, "--presumed-width-mismatches", "2",
-                    "-o", tmp_path / "full") == 1
+                    "-o", tmp_path / "full") == 0
+        assert _run(gaphack_main, "gaphack", RUSSULA_50, "--presumed-width-mismatches", "2",
+                    "--gap-method", "global", "-o", tmp_path / "global") == 1
         target = tmp_path / "target.fasta"
         record = next(SeqIO.parse(RUSSULA_50, "fasta"))
         target.write_text(f">{record.id}\n{record.seq}\n")

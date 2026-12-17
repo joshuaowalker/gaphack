@@ -17,6 +17,7 @@ import numpy as np
 from sklearn.metrics import adjusted_mutual_info_score
 
 from .cluster_graph import ClusterGraph
+from .core import PREVIOUS_GAP_RULES
 from .distance_providers import DistanceProvider
 from .gap_histogram import HistogramGapClustering
 from .refinement_types import ProcessingStageInfo, ClusterIDGenerator
@@ -966,6 +967,7 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
         gap_method=gap_method,
         alpha=alpha,
         tie_break_epsilon=tie_break_epsilon,
+        **PREVIOUS_GAP_RULES,
         single_process=True
     )
 
@@ -991,7 +993,8 @@ def apply_full_gaphack_to_scope_with_metadata(scope_sequences: List[str], scope_
             final_clusters, singletons, metadata = HistogramGapClustering(
                 min_split=fallback_cutoff, max_lump=fallback_cutoff,
                 target_percentile=target_percentile, show_progress=False, logger=quiet_logger,
-                gap_method='global', tie_break_epsilon=tie_break_epsilon, single_process=True
+                gap_method='global', tie_break_epsilon=tie_break_epsilon, single_process=True,
+                **PREVIOUS_GAP_RULES
             ).cluster(distance_matrix, normalization_length=msa_provider.normalization_length)
             used_fallback = True
             # A cut that keeps close species apart breaks a species wider than the cut, so

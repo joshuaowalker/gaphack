@@ -132,10 +132,12 @@ def cut_at(matrix: np.ndarray, cutoff: float, percentile: int = 95,
     With min_split = max_lump there is no room for gap optimization, so this is percentile
     complete linkage stopped at the cutoff.
     """
+    from .core import PREVIOUS_GAP_RULES
     from .gap_histogram import HistogramGapClustering
     clusters, singletons, _ = HistogramGapClustering(
         min_split=cutoff, max_lump=cutoff, target_percentile=percentile, show_progress=False,
-        logger=logger, gap_method='global', tie_break_epsilon=tie_break_epsilon, single_process=True
+        logger=logger, gap_method='global', tie_break_epsilon=tie_break_epsilon, single_process=True,
+        **PREVIOUS_GAP_RULES
     ).cluster(matrix, normalization_length=normalization_length)
     return clusters, singletons
 
