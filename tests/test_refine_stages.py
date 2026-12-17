@@ -649,7 +649,7 @@ class TestFallbackCut:
             clusters, metadata = self._scope(matrix, fallback_cut=fallback_cut)
             assert clusters == expected and metadata["gap_size"] > 0 and not metadata["fallback_cut"]
 
-    @pytest.mark.parametrize("gap_size", [0.0, None])   # None: undefined, since 0.8.1
+    @pytest.mark.parametrize("gap_size", [0.0, None])   # None: undefined, since 0.9.0
     def test_scope_merged_into_one_cluster_stays_whole(self, monkeypatch, gap_size):
         from gaphack import cluster_refinement
         calls = []
@@ -878,7 +878,7 @@ class TestPresumedWidth:
 
 
 class TestGapTiesInRefinement:
-    """Since 0.8.1 scopes and the split pass take gaps within GAP_TIE_TOLERANCE as equal and keep the
+    """Since 0.9.0 scopes and the split pass take gaps within GAP_TIE_TOLERANCE as equal and keep the
     earlier configuration (core.REFINE_GAP_RULES); previous_algorithm() and fractional thresholds
     compare exactly (core.PREVIOUS_GAP_RULES)."""
 

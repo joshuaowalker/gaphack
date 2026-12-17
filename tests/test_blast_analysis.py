@@ -219,7 +219,7 @@ class TestBlastAnalyzer:
         assert result.total_sequences == 2
         assert result.query_cluster_size == 1
         # The query alone is taken as the presumed width wide, as if a second record of it lay
-        # that far: its lowest identity within counts as 100% less that width. Before 0.8.1 its
+        # that far: its lowest identity within counts as 100% less that width. Before 0.9.0 its
         # identity to itself (100%) stood in, and this reported a gap of 15%
         ceiling = 100.0 * (1 - result.presumed_width)
         assert result.barcode_gap_found is True

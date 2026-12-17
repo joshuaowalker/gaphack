@@ -7,7 +7,7 @@ separated by a real P95 barcode gap.
 
 gapHACk's objective also tends to shed edge members as singletons. Placement returns a singleton
 to its nearest cluster when it is clearly closer to that cluster than to any other and, with a
-presumed width (since 0.8.1), only if no barcode gap separates the two: a single sequence is taken
+presumed width (since 0.9.0), only if no barcode gap separates the two: a single sequence is taken
 to be as wide as a cluster of its own near-identical records would be, so it can stand as a
 cluster of its own, as two such records can.
 

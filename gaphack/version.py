@@ -4,4 +4,4 @@ The single source of the package version in code (gaphack.__version__ and every 
 --version); keep it in sync with pyproject.toml. tests/test_version.py checks both.
 """
 
-__version__ = "0.8.0"
+__version__ = "0.9.0"

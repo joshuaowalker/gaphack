@@ -1014,8 +1014,8 @@ class TestUndefinedGap:
         assert "NaN" not in text and "Infinity" not in text
 
 
-class TestRulesOf081:
-    """Full mode under the rules shared with target mode since 0.8.1: a presumed width for the
+class TestRulesOf090:
+    """Full mode under the rules shared with target mode since 0.9.0: a presumed width for the
     local gap, gaps compared within GAP_TIE_TOLERANCE with ties to the more merged configuration,
     and, given the sequences, identical sequences once and rows in content order."""
 

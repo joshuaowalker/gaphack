@@ -14,7 +14,7 @@ A curated dataset of 91 ITS (Internal Transcribed Spacer) sequences from *Collyb
 - Contains IUPAC ambiguous nucleotide codes (R, K, Y)
 - Excellent test case for barcode gap optimization
 
-**Expected results** (`gaphack` 0.8.1 at its defaults):
+**Expected results** (`gaphack` 0.9.0 at its defaults):
 - 3 clusters, of 64, 20 and 3 records
 - 4 singletons
 - The best local gap is 1.29 (`best_config.gap_size` in the `--export-metrics` file): a score of

@@ -5,7 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.9.0] - 2026-12-17
+
+**Results change in every tool, and some output fields change.** What to know before upgrading:
+
+- **A single sequence is taken as a few near-identical ones (a presumed width).** Whether a
+  specimen was sequenced once or twice no longer decides whether it lumps. In target mode,
+  `gaphack-blast` and full mode identical sequences also count once.
+- **The defaults move results.** `gaphack-refine`'s min-split is 5 mismatches (was 4). Target
+  mode no longer discards a cluster after a later merge within min-split. Equal gaps are no
+  longer told apart by rounding. Full mode no longer depends on input order.
+- **Undefined gaps are `null`, not 0**, in JSON and `None` in the library (`gap_history`,
+  `best_config`, `gap_size_percent` when no hit lies outside the query cluster). Code that reads
+  them as numbers needs to handle `null`.
+- **`gaphack-blast`'s `barcode_gap_found` is stricter**: it also needs the query cluster to have
+  been chosen by a positive gap (false on 1.9% more test pages at P95, 18.5% at P100). The JSON
+  gains a top-level `alt_gaps` list.
+- **`gaphack --target` writes a seed that stands on its own as `cluster_001`.**
+- **In the library**, pass `sequences=` to `GapOptimizedClustering.cluster()` to cluster as the
+  command does; `presumed_width=None`, `gap_tie_tolerance=0` and `PREVIOUS_GAP_RULES` (`core.py`)
+  give the earlier rules, and `RefinementConfig.previous_algorithm()` the earlier refinement.
 
 ### Added
 - **`gaphack-blast` lists other groupings of the query with a barcode gap (`alt_gaps`).** The
@@ -32,7 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   width (half of min-split; `--presumed-width-mismatches` now applies here too, and is refused
   with `--gap-method global`, whose gap pools all clusters and has no width per cluster); a single
   sequence was 0 wide, which favoured singletons. Gaps are compared within `GAP_TIE_TOLERANCE`,
-  ties to the more merged configuration (`gap_ties`). Measured against the rules before 0.8.1 on
+  ties to the more merged configuration (`gap_ties`). Measured against the rules before 0.9.0 on
   the 97 regions (two halves of the data): per-name F1 -0.0049 / -0.0055 (intervals include 0),
   well-supported supertree clades cut 196 -> 171 / 158 -> 131, about 115 fewer clusters per
   half. In the library, `GapOptimizedClustering.cluster(..., sequences=)` (and
@@ -136,7 +155,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   width. `gap_size_percent` is `null`, and the text output prints `Gap size: N/A`, only when no
   hit lies outside the query cluster.
 - **Checked once on three families kept out of all tuning** (Psathyrellaceae, Hydnaceae,
-  Xylariaceae; every tool at its defaults, 0.8.1 against 0.8.0, by rules fixed before the runs).
+  Xylariaceae; every tool at its defaults, 0.9.0 against 0.8.0, by rules fixed before the runs).
   Nothing is worse beyond its interval. `gaphack-refine`: per-name F1 -0.0065 (-0.0147 to
   +0.0002), well-supported clades cut 117 -> 106 of 2,940; min-split 5 against 4 under the new
   rules -0.0021 (-0.0082 to +0.0034). Full mode, 5 groups: +0.0019, clades 14 -> 13. Target mode,
@@ -160,7 +179,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   one half of each set and scored on the other. In all three the best single setting is the
   0.8.0 default, and a setting chosen per order or per family does no better than the default
   on the other half. The section has the per-family figures and the limits of the test, and,
-  since the rules of 0.8.1, the re-run that moved `gaphack-refine`'s min-split to 5 and the
+  since the rules of 0.9.0, the re-run that moved `gaphack-refine`'s min-split to 5 and the
   check on the three families kept out.
 - The README said results were steady for "a max-lump of 12 or more". That was so on the 17
   groups the defaults were chosen on; in the sweep a max-lump of 16 agreed less well with

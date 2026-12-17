@@ -119,7 +119,7 @@ class TargetModeClustering:
                 (default: max_lump). The choice itself never goes beyond max_lump.
             gap_tie_tolerance: Gaps closer than this are equal, so a tie goes to the larger
                 cluster as the rule says, not to rounding (default GAP_TIE_TOLERANCE; 0 compares
-                them exactly, as before 0.8.1).
+                them exactly, as before 0.9.0).
         """
         self.min_split = min_split
         self.max_lump = max_lump
@@ -163,7 +163,7 @@ class TargetModeClustering:
         remaining sequence is farther than max_lump. The result is the configuration with
         the widest gap (ties to the larger cluster) among those that leave no sequence within
         min_split outside: a configuration is not a candidate when the merge that follows it
-        is within min_split. Until 0.8.1 every configuration before the last such merge was
+        is within min_split. Until 0.9.0 every configuration before the last such merge was
         excluded, including some that left nothing within min_split outside.
 
         Returns:

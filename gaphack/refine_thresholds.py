@@ -22,7 +22,7 @@ from .refine_distances import mismatch_threshold
 FULL_ITS_LENGTHS = (500, 699)
 # The length the default counts are scaled from at other median lengths
 REFERENCE_LENGTH = 600
-# 4 until 0.8.1. With the presumed width and gap ties of 0.8.1, agreement with curated names fell at
+# 4 until 0.9.0. With the presumed width and gap ties of 0.9.0, agreement with curated names fell at
 # min-split 2 to 4 and held from 5 up, and 5 then beat 4 on both halves of the family sweep's 85 ITS
 # sets (per-name F1 +0.003, about 60-80 fewer supertree clades cut per half)
 DEFAULT_MIN_SPLIT = 5
@@ -204,7 +204,7 @@ class ResolvedThresholds:
     # singleton is placed only if no barcode gap separates it from its nearest cluster, and the
     # split pass tests lone records like other parts. None keeps the rules of 0.8.0
     presumed_width: Optional[float] = None
-    # Scopes and the split pass compare gaps within core.GAP_TIE_TOLERANCE (since 0.8.1); False
+    # Scopes and the split pass compare gaps within core.GAP_TIE_TOLERANCE (since 0.9.0); False
     # compares them exactly, as 0.8.0 did
     gap_tie_tolerance: bool = False
 

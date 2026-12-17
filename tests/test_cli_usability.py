@@ -82,7 +82,7 @@ class TestTargetPercentile:
 
 class TestLoneSeed:
     """A seed that a barcode gap sets apart from everything else is the target cluster on its own,
-    and is written as cluster 1 (before 0.8.1 it went into the unclustered file with the rest)."""
+    and is written as cluster 1 (before 0.9.0 it went into the unclustered file with the rest)."""
 
     def _page(self, tmp_path):
         import random
