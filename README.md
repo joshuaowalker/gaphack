@@ -263,7 +263,7 @@ gaphack input.fasta --target seeds.fasta -o target_results
 # - target_results.unclustereds.fasta (every sequence outside the target cluster)
 ```
 
-When the target cluster is a single seed on its own (possible since 0.8.1, when a barcode gap separates it from everything else; see [Single Sequences](#single-sequences)), no `cluster_001.fasta` is written and the seed is in `unclustereds.fasta` with the rest.
+The target cluster is always `cluster_001`, also when it is a single seed on its own (since 0.8.1 a barcode gap can set a seed apart from everything else; see [Single Sequences](#single-sequences)). The log gives its size.
 
 Target mode focuses on growing one cluster from the provided seed sequences, making it suitable for cases where you want to extract sequences similar to specific targets without attempting to cluster all remaining sequences.
 

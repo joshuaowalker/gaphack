@@ -557,9 +557,13 @@ Examples:
                     logging.info(f"Distance computation optimization: {stats['cached_distances']} computed "
                                f"(no pairwise distances needed)")
             
-            # Convert to standard format: clusters list and singletons list
-            clusters = [target_cluster] if len(target_cluster) >= 2 else []
-            singletons = (target_cluster if len(target_cluster) == 1 else []) + remaining_sequences
+            # The target cluster is always cluster 1, also when it is a seed on its own: since
+            # 0.8.1 the presumed width gives a lone seed a gap, so that is a result like any other
+            clusters = [target_cluster]
+            singletons = remaining_sequences
+            logging.info(f"Target cluster: {len(target_cluster)} sequence{'s' if len(target_cluster) != 1 else ''}"
+                         f"{' (the seed on its own)' if len(target_cluster) == 1 else ''}; "
+                         f"{len(remaining_sequences)} outside it")
         else:
             # Full mode clustering (original behavior)
             logging.info("Running full clustering...")

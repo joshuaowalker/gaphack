@@ -80,6 +80,44 @@ class TestTargetPercentile:
         assert "--gap-method global or --target" in caplog.text
 
 
+class TestLoneSeed:
+    """A seed that a barcode gap sets apart from everything else is the target cluster on its own,
+    and is written as cluster 1 (before 0.8.1 it went into the unclustered file with the rest)."""
+
+    def _page(self, tmp_path):
+        import random
+        rng = random.Random(7)
+        alphabet = "ACGT"
+        base = [rng.choice(alphabet) for _ in range(600)]
+        def mutate(seq, positions):
+            seq = list(seq)
+            for pos in positions:
+                seq[pos] = next(b for b in alphabet if b not in (seq[pos], seq[pos - 1], seq[pos + 1]))
+            return seq
+        # A tight group of five 10 mismatches from the seed (within max-lump 12), nothing else
+        group_base = mutate(base, range(30, 580, 55))
+        records = [("seed", base)] + [(f"hit{i}", mutate(group_base, [100 + 7 * i]) if i else group_base)
+                                      for i in range(5)]
+        fasta = tmp_path / "page.fasta"
+        fasta.write_text("".join(f">{name}\n{''.join(seq)}\n" for name, seq in records))
+        seed = tmp_path / "seed.fasta"
+        seed.write_text(f">seed\n{''.join(base)}\n")
+        return fasta, seed
+
+    def test_the_lone_seed_is_cluster_1(self, tmp_path, caplog):
+        fasta, seed = self._page(tmp_path)
+        with caplog.at_level(logging.INFO):
+            assert _run(gaphack_main, "gaphack", fasta, "--target", seed, "-o", tmp_path / "out") == 0
+        assert [r.id for r in SeqIO.parse(tmp_path / "out.cluster_001.fasta", "fasta")] == ["seed"]
+        assert sorted(r.id for r in SeqIO.parse(tmp_path / "out.unclustereds.fasta", "fasta")) == \
+            [f"hit{i}" for i in range(5)]
+        assert "Target cluster: 1 sequence (the seed on its own); 5 outside it" in caplog.text
+        assert _run(gaphack_main, "gaphack", fasta, "--target", seed, "--format", "tsv",
+                    "-o", tmp_path / "out.tsv") == 0
+        rows = dict(line.rstrip("\n").split("\t") for line in list(open(tmp_path / "out.tsv"))[1:])
+        assert rows["seed"] == "cluster_1" and {rows[f"hit{i}"] for i in range(5)} == {"unclustered"}
+
+
 class TestContradictoryThresholds:
     def test_lowering_only_max_lump_names_the_default(self, tmp_path, caplog):
         with caplog.at_level(logging.ERROR):
